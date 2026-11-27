@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { criarHandler, assinar, doUsuario, iguais, AJUDA, NAO_ENTENDI, LIMITE_HORA, restSupabase, chaveDoSupabase } from '../supabase/functions/whatsapp/bot.js';
+import { criarHandler, assinar, doUsuario, iguais, AJUDA, NAO_ENTENDI, LIMITE_HORA, restSupabase, chaveDoSupabase, telefonesCandidatos } from '../supabase/functions/whatsapp/bot.js';
 import { resumoMes } from '../js/calc.js';
 
 const SEGREDO = 'segredo-de-teste';
@@ -174,6 +174,50 @@ test('número não vinculado: silêncio total, nada gravado', async () => {
   assert.equal(r.status, 200);
   assert.equal(s.enviadas.length, 0);
   assert.equal(s.banco.t.lancamentos.length + s.banco.t.whatsapp_mensagens.length, 0);
+});
+
+// ---------- Nono dígito (Brasil) ----------
+const CEL = '5569998760001', CEL_SEM9 = '556998760001'; // falsos: o mesmo celular com e sem o 9 depois do DDD
+
+test('telefonesCandidatos: celular do Brasil nas duas formas; fixo e outros países sem mudança', () => {
+  assert.deepEqual(telefonesCandidatos(CEL), ['+' + CEL, '+' + CEL_SEM9]);
+  assert.deepEqual(telefonesCandidatos(CEL_SEM9), ['+' + CEL_SEM9, '+' + CEL]);
+  assert.deepEqual(telefonesCandidatos('5511987650001'), ['+5511987650001', '+551187650001']);
+  assert.deepEqual(telefonesCandidatos('556932100001'), ['+556932100001']); // fixo (começa com 3)
+  assert.deepEqual(telefonesCandidatos('5569900000001'), ['+5569900000001']); // sem o 9 ficaria 0..., não é celular
+  assert.deepEqual(telefonesCandidatos('15550001234'), ['+15550001234']); // EUA
+  assert.deepEqual(telefonesCandidatos('351912000000'), ['+351912000000']); // Portugal
+});
+
+test('vínculo cadastrado com o 9, mensagem chega sem o 9: grava e responde para o from recebido', async () => {
+  const b = bancoFalso();
+  b.t.whatsapp_vinculos = [{ telefone_e164: '+' + CEL, user_id: U1 }];
+  const s = montar(b);
+  await s.msg('45 mercado', CEL_SEM9);
+  assert.equal(s.banco.t.lancamentos[0].user_id, U1);
+  assert.deepEqual(s.enviadas.map((e) => e.para), [CEL_SEM9]);
+});
+
+test('vínculo cadastrado sem o 9, mensagem chega com o 9: grava e responde para o from recebido', async () => {
+  const b = bancoFalso();
+  b.t.whatsapp_vinculos = [{ telefone_e164: '+' + CEL_SEM9, user_id: U1 }];
+  const s = montar(b);
+  await s.msg('45 mercado', CEL);
+  assert.equal(s.banco.t.lancamentos[0].user_id, U1);
+  assert.deepEqual(s.enviadas.map((e) => e.para), [CEL]);
+});
+
+test('número de outro país: só casa exatamente, sem variação', async () => {
+  const b = bancoFalso();
+  b.t.whatsapp_vinculos.push({ telefone_e164: '+15550001234', user_id: U2 });
+  const s = montar(b);
+  await s.msg('ajuda', '15550001234');
+  assert.deepEqual(s.enviadas.map((e) => e.para), ['15550001234']);
+  await s.msg('ajuda', '155500001234'); // com um 9/0 a mais não vira o mesmo número
+  await s.msg('ajuda', '1555001234');
+  assert.equal(s.enviadas.length, 1);
+  const consultas = s.banco.chamadas.filter((c) => c.tabela === 'whatsapp_vinculos').map((c) => new URLSearchParams(c.q).get('telefone_e164'));
+  assert.deepEqual(consultas, ['eq.+15550001234', 'eq.+155500001234', 'eq.+1555001234']);
 });
 
 test('wamid repetido: grava uma vez só e responde uma vez só', async () => {

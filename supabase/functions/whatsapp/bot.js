@@ -95,10 +95,24 @@ export function doUsuario(rest, userId) {
   };
 }
 
-// Única consulta sem user_id (é ela que descobre o user_id).
-export async function buscarVinculo(rest, telefone) {
-  const r = await rest('GET', 'whatsapp_vinculos', `select=user_id&telefone_e164=eq.${encodeURIComponent(telefone)}&limit=1`);
-  return r?.[0]?.user_id || null;
+// Celular do Brasil pode chegar sem o nono dígito (55 DD 9XXXXXXX em vez de 55 DD 9 9XXXXXXX): tenta as duas formas.
+// Só quando os 8 dígitos sem o 9 começam com 6-9 (faixa antiga de celular; 2-5 é fixo). Outros países: como veio.
+export function telefonesCandidatos(from) {
+  const e = '+' + from;
+  const com9 = /^55([1-9]{2})9([6-9]\d{7})$/.exec(from);
+  if (com9) return [e, `+55${com9[1]}${com9[2]}`];
+  const sem9 = /^55([1-9]{2})([6-9]\d{7})$/.exec(from);
+  if (sem9) return [e, `+55${sem9[1]}9${sem9[2]}`];
+  return [e];
+}
+
+// Única consulta sem user_id (é ela que descobre o user_id). Recebe o "from" do webhook (só dígitos).
+export async function buscarVinculo(rest, from) {
+  for (const tel of telefonesCandidatos(from)) {
+    const r = await rest('GET', 'whatsapp_vinculos', `select=user_id&telefone_e164=eq.${encodeURIComponent(tel)}&limit=1`);
+    if (r?.[0]?.user_id) return r[0].user_id;
+  }
+  return null;
 }
 
 // ---------------- Datas no fuso do usuário ----------------
@@ -193,7 +207,8 @@ export async function processarMensagem(m, { rest, enviar, agora, log }) {
   const from = String(m?.from || '');
   const wamid = String(m?.id || '');
   if (!/^\d{8,15}$/.test(from) || !wamid || wamid.length > 200) return log('mensagem_invalida');
-  const userId = await buscarVinculo(rest, '+' + from);
+  const userId = await buscarVinculo(rest, from);
+  // Daqui em diante, responde sempre para o "from" recebido, nunca para o número cadastrado no vínculo.
   if (!userId) return log('numero_nao_vinculado', { fim: fim4(from) }); // silêncio: não confirma que o bot existe
   const u = doUsuario(rest, userId);
   // A Meta reenvia: o wamid é único no banco, e o repetido não grava nada.
