@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { criarHandler, assinar, doUsuario, iguais, AJUDA, NAO_ENTENDI, LIMITE_HORA, restSupabase, chaveDoSupabase, telefonesCandidatos } from '../supabase/functions/whatsapp/bot.js';
+import { criarHandler, assinar, doUsuario, iguais, AJUDA, NAO_ENTENDI, LIMITE_HORA, restSupabase, chaveDoSupabase, telefonesCandidatos, enviarWhatsApp } from '../supabase/functions/whatsapp/bot.js';
 import { resumoMes } from '../js/calc.js';
 
 const SEGREDO = 'segredo-de-teste';
@@ -31,7 +31,8 @@ function bancoFalso() {
     }
     return { fs, opts };
   };
-  const passa = (row, fs) => fs.every(([k, op, v]) => op === 'eq' ? String(row[k]) === v : op === 'gte' ? String(row[k]) >= v : op === 'lte' ? String(row[k]) <= v : false);
+  const passa = (row, fs) => fs.every(([k, op, v]) => op === 'eq' ? String(row[k]) === v : op === 'gte' ? String(row[k]) >= v : op === 'lte' ? String(row[k]) <= v
+    : op === 'is' && v === 'null' ? row[k] == null : false);
   const rest = async (metodo, tabela, q = '', corpo, prefer = '') => {
     chamadas.push({ metodo, tabela, q, corpo });
     const { fs, opts } = filtros(q);
@@ -51,6 +52,7 @@ function bancoFalso() {
       t[tabela].push(linha);
       return [linha];
     }
+    if (metodo === 'PATCH') { for (const x of t[tabela].filter((x) => passa(x, fs))) Object.assign(x, corpo); return null; }
     if (metodo === 'DELETE') { const antes = t[tabela].length; t[tabela] = t[tabela].filter((x) => !passa(x, fs)); return antes - t[tabela].length; }
     throw new Error('método');
   };
@@ -76,18 +78,23 @@ function montar(banco = bancoFalso()) {
     return r;
   };
   let seq = 0;
-  const msg = async (texto, de = EU, wamid = `wamid.TESTE${++seq}`) => post(payload(texto, de, wamid));
+  const msg = async (texto, de = EU, wamid = `wamid.TESTE${++seq}`, extra) => post(payload(texto, de, wamid, extra));
   return { banco, handler, post, msg, enviadas, logs, ultima: () => enviadas.at(-1)?.texto };
 }
 
-const payload = (texto, de, wamid) => JSON.stringify({
-  object: 'whatsapp_business_account',
-  entry: [{ id: '000000000000000', changes: [{ field: 'messages', value: {
-    messaging_product: 'whatsapp', metadata: { display_phone_number: '15550000000', phone_number_id: '000000000000001' },
-    contacts: [{ profile: { name: 'Teste' }, wa_id: de }],
-    messages: [{ from: de, id: wamid, timestamp: '1795000000', type: 'text', text: { body: texto } }],
-  } }] }],
-});
+// de: telefone (vai em from e wa_id) ou null (a Meta omitiu o número). extra.bsuid: from_user_id / contacts[].user_id.
+const payload = (texto, de, wamid, { bsuid } = {}) => {
+  const contato = { profile: { name: 'Teste' } }, m = { id: wamid, timestamp: '1795000000', type: 'text', text: { body: texto } };
+  if (de != null) { contato.wa_id = de; m.from = de; }
+  if (bsuid) { contato.user_id = bsuid; contato.country_code = bsuid.slice(0, 2); m.from_user_id = bsuid; }
+  return JSON.stringify({
+    object: 'whatsapp_business_account',
+    entry: [{ id: '000000000000000', changes: [{ field: 'messages', value: {
+      messaging_product: 'whatsapp', metadata: { display_phone_number: '15550000000', phone_number_id: '000000000000001' },
+      contacts: [contato], messages: [m],
+    } }] }],
+  });
+};
 
 // ---------- Cópia do calc.js ----------
 test('supabase/functions/_shared/calc.js é idêntico a js/calc.js (rode npm run copiar-calc)', () => {
@@ -218,6 +225,112 @@ test('número de outro país: só casa exatamente, sem variação', async () => 
   assert.equal(s.enviadas.length, 1);
   const consultas = s.banco.chamadas.filter((c) => c.tabela === 'whatsapp_vinculos').map((c) => new URLSearchParams(c.q).get('telefone_e164'));
   assert.deepEqual(consultas, ['eq.+15550001234', 'eq.+155500001234', 'eq.+1555001234']);
+});
+
+// ---------- user_id da Meta (BSUID) ----------
+const BSUID_EU = 'BR.1000000000000000001', BSUID_OUTRO = 'BR.2000000000000000002'; // falsos
+
+test('só user_id (sem from nem wa_id): acha pelo user_id_meta e responde para o BSUID', async () => {
+  const b = bancoFalso();
+  b.t.whatsapp_vinculos = [{ id: 1, telefone_e164: null, user_id_meta: BSUID_EU, user_id: U1 }];
+  const s = montar(b);
+  await s.msg('45 mercado', null, undefined, { bsuid: BSUID_EU });
+  assert.equal(s.banco.t.lancamentos[0].user_id, U1);
+  assert.deepEqual(s.enviadas.map((e) => e.para), [BSUID_EU]);
+});
+
+test('só user_id não vinculado: silêncio, nada gravado', async () => {
+  const s = montar();
+  await s.msg('45 mercado', null, undefined, { bsuid: BSUID_OUTRO });
+  assert.equal(s.enviadas.length + s.banco.t.lancamentos.length + s.banco.t.whatsapp_mensagens.length, 0);
+});
+
+test('user_id tem prioridade sobre o telefone', async () => {
+  const b = bancoFalso();
+  b.t.whatsapp_vinculos.push({ id: 9, telefone_e164: null, user_id_meta: BSUID_OUTRO, user_id: U2 });
+  const s = montar(b);
+  await s.msg('45 mercado', EU, undefined, { bsuid: BSUID_OUTRO }); // EU está vinculado a U1 pelo telefone
+  assert.equal(s.banco.t.lancamentos[0].user_id, U2);
+  assert.deepEqual(s.enviadas.map((e) => e.para), [EU]); // mas responde para o from recebido
+});
+
+test('achou pelo telefone (sem o 9) e veio from_user_id: grava o user_id_meta, e depois vale só com o user_id', async () => {
+  const b = bancoFalso();
+  b.t.whatsapp_vinculos = [{ id: 1, telefone_e164: '+' + CEL, user_id_meta: null, user_id: U1 }];
+  const s = montar(b);
+  await s.msg('45 mercado', CEL_SEM9, undefined, { bsuid: BSUID_EU });
+  assert.equal(b.t.whatsapp_vinculos[0].user_id_meta, BSUID_EU);
+  assert.ok(s.logs.some((l) => l.includes('user_id_meta_gravado')));
+  await s.msg('10 uber', null, undefined, { bsuid: BSUID_EU });
+  assert.equal(s.banco.t.lancamentos.length, 2);
+  assert.deepEqual(s.enviadas.map((e) => e.para), [CEL_SEM9, BSUID_EU]);
+});
+
+test('vínculo já com outro user_id_meta: não sobrescreve, mas atende pelo telefone', async () => {
+  const b = bancoFalso();
+  b.t.whatsapp_vinculos = [{ id: 1, telefone_e164: '+' + EU, user_id_meta: BSUID_OUTRO, user_id: U1 }];
+  const s = montar(b);
+  await s.msg('45 mercado', EU, undefined, { bsuid: BSUID_EU });
+  assert.equal(b.t.whatsapp_vinculos[0].user_id_meta, BSUID_OUTRO);
+  assert.equal(s.banco.t.lancamentos[0].user_id, U1);
+  assert.ok(s.logs.some((l) => l.includes('user_id_meta_diferente')));
+  assert.ok(!s.banco.chamadas.some((c) => c.metodo === 'PATCH'));
+});
+
+test('falha ao gravar o user_id_meta não impede a resposta', async () => {
+  const b = bancoFalso();
+  b.t.whatsapp_vinculos = [{ id: 1, telefone_e164: '+' + EU, user_id_meta: null, user_id: U1 }];
+  const rest = b.rest;
+  b.rest = async (metodo, ...r) => { if (metodo === 'PATCH') throw new Error('rest 500'); return rest(metodo, ...r); };
+  const s = montar(b);
+  await s.msg('45 mercado', EU, undefined, { bsuid: BSUID_EU });
+  assert.equal(s.enviadas.length, 1);
+  assert.ok(s.logs.some((l) => l.includes('user_id_meta_erro')));
+});
+
+test('from_user_id malformado: descarta só ele e segue pelo telefone, sem nunca ir para a consulta nem gravar', async () => {
+  const s = montar();
+  const ruins = ['br.123', 'BR.', 'BR.12-3', 'BR.1&user_id_meta=not.is.null'];
+  for (const bsuid of ruins) await s.msg('45 mercado', EU, undefined, { bsuid });
+  assert.equal(s.enviadas.length, ruins.length);
+  assert.ok(s.banco.chamadas.every((c) => !c.q.includes('user_id_meta=eq') && c.metodo !== 'PATCH'));
+  assert.equal(s.logs.filter((l) => l.includes('user_id_meta_invalido')).length, ruins.length);
+});
+
+test('sem from e sem user_id (ou só user_id malformado): ignorado, nada no banco', async () => {
+  const s = montar();
+  await s.msg('45 mercado', null);
+  await s.msg('45 mercado', null, undefined, { bsuid: 'BR.1&x=y' });
+  assert.equal(s.banco.chamadas.length + s.enviadas.length, 0);
+});
+
+test('payload com campos desconhecidos (internal_1p_only_data etc.): processa normalmente', async () => {
+  const s = montar();
+  s.banco.t.whatsapp_vinculos = [{ id: 1, telefone_e164: '+' + CEL, user_id_meta: null, user_id: U1 }];
+  const j = JSON.parse(payload('45 mercado', CEL_SEM9, 'wamid.EXTRA', { bsuid: BSUID_EU }));
+  const v = j.entry[0].changes[0].value;
+  j.internal_1p_only_data = { x: [1, 2] };
+  v.internal_1p_only_data = 'qualquer';
+  Object.assign(v.contacts[0], { username: 'teste', parent_user_id: 'BR.9', internal_1p_only_data: [] });
+  Object.assign(v.messages[0], { internal_1p_only_data: { a: { b: null } }, parent_user_id: 'BR.9', context: null });
+  v.statuses = [{ id: 'wamid.S', status: 'read', recipient_id: '000' }];
+  assert.equal((await s.post(JSON.stringify(j))).status, 200);
+  assert.equal(s.banco.t.lancamentos.length, 1);
+  assert.deepEqual(s.enviadas.map((e) => e.para), [CEL_SEM9]);
+  assert.ok(!s.logs.some((l) => /erro|invalid/.test(l)));
+});
+
+test('enviarWhatsApp: telefone vai em "to", BSUID em "recipient", o resto é recusado', async () => {
+  const corpos = [];
+  const env = { GRAPH_API_VERSION: 'v23.0', WHATSAPP_PHONE_NUMBER_ID: '123', WHATSAPP_TOKEN: 't' };
+  const enviar = enviarWhatsApp(env, async (_u, o) => { corpos.push(JSON.parse(o.body)); return { ok: true }; });
+  await enviar(CEL_SEM9, 'oi');
+  await enviar(BSUID_EU, 'oi');
+  assert.equal(corpos[0].to, CEL_SEM9); assert.equal(corpos[0].recipient, undefined);
+  assert.equal(corpos[1].recipient, BSUID_EU); assert.equal(corpos[1].to, undefined);
+  await assert.rejects(enviar('+' + CEL, 'oi'));
+  await assert.rejects(enviar('BR.1/../x', 'oi'));
+  assert.equal(corpos.length, 2);
 });
 
 test('wamid repetido: grava uma vez só e responde uma vez só', async () => {

@@ -8,6 +8,9 @@ export const LIMITE_HORA = 30;
 const DESFAZER_MS = 15 * 60 * 1000;
 const MAX_CORPO = 256 * 1024;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const TELEFONE = /^\d{8,15}$/;
+// user_id da Meta (BSUID): país (ISO, 2 letras) + "." + até 128 alfanuméricos. Igual à regra do 003_whatsapp.sql.
+const BSUID = /^[A-Z]{2}\.[A-Za-z0-9]{1,128}$/;
 const TABELAS = new Set(['contas', 'receitas', 'compromissos', 'parcelas', 'lancamentos', 'config', 'whatsapp_vinculos', 'whatsapp_mensagens', 'rpc/gastos_por_mes']);
 const MEIOS = { debito: 'débito', credito: 'crédito', pix: 'pix', dinheiro: 'dinheiro' };
 export const NAO_ENTENDI = 'Não entendi. Ex.: 45 mercado pix';
@@ -106,11 +109,27 @@ export function telefonesCandidatos(from) {
   return [e];
 }
 
-// Única consulta sem user_id (é ela que descobre o user_id). Recebe o "from" do webhook (só dígitos).
-export async function buscarVinculo(rest, from) {
+// Únicas consultas sem user_id (são elas que descobrem o user_id). from: telefone do webhook (só dígitos) ou vazio;
+// bsuid: from_user_id do webhook ou vazio. 1º pelo bsuid; senão pelo telefone (com e sem o 9, se for do Brasil).
+// Achou pelo telefone e veio bsuid: grava no vínculo (se ainda não tiver um), para valer quando a Meta omitir o número.
+export async function buscarVinculo(rest, { from, bsuid }, log = () => {}) {
+  const sel = 'select=id,user_id,user_id_meta&limit=1';
+  if (bsuid) {
+    const [v] = await rest('GET', 'whatsapp_vinculos', `${sel}&user_id_meta=eq.${encodeURIComponent(bsuid)}`);
+    if (v?.user_id) return v.user_id;
+  }
+  if (!from) return null;
   for (const tel of telefonesCandidatos(from)) {
-    const r = await rest('GET', 'whatsapp_vinculos', `select=user_id&telefone_e164=eq.${encodeURIComponent(tel)}&limit=1`);
-    if (r?.[0]?.user_id) return r[0].user_id;
+    const [v] = await rest('GET', 'whatsapp_vinculos', `${sel}&telefone_e164=eq.${encodeURIComponent(tel)}`);
+    if (!v?.user_id) continue;
+    if (bsuid && !v.user_id_meta) {
+      try {
+        // is.null: nunca sobrescreve um user_id_meta já gravado. Falhar aqui não impede a resposta.
+        await rest('PATCH', 'whatsapp_vinculos', `id=eq.${Number(v.id)}&user_id=eq.${v.user_id}&user_id_meta=is.null`, { user_id_meta: bsuid }, 'return=minimal');
+        log('user_id_meta_gravado', { fim: fim4(from) });
+      } catch { log('user_id_meta_erro', { fim: fim4(from) }); }
+    } else if (bsuid && v.user_id_meta !== bsuid) log('user_id_meta_diferente', { fim: fim4(from) }); // mantém o gravado
+    return v.user_id;
   }
   return null;
 }
@@ -190,25 +209,34 @@ export async function responder(u, texto, wamid, agora) {
 }
 
 // ---------------- Envio (Graph API) ----------------
+// para: o "from" recebido (só dígitos) vai em "to"; sem telefone, o BSUID vai em "recipient" (documentação da Meta,
+// "Business-scoped user IDs", developers.facebook.com/docs/whatsapp/business-scoped-user-ids, conferida em 27/11/2026).
 export function enviarWhatsApp(env, fetchFn = fetch) {
   return async (para, texto) => {
+    const destino = TELEFONE.test(para) ? { to: para } : BSUID.test(para) ? { recipient: para } : null;
+    if (!destino) throw new Error('destinatário inválido');
     if (!/^v\d+\.\d+$/.test(env.GRAPH_API_VERSION || '') || !/^\d+$/.test(env.WHATSAPP_PHONE_NUMBER_ID || '')) throw new Error('config do envio inválida');
     const r = await fetchFn(`https://graph.facebook.com/${env.GRAPH_API_VERSION}/${env.WHATSAPP_PHONE_NUMBER_ID}/messages`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${env.WHATSAPP_TOKEN}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ messaging_product: 'whatsapp', to: para, type: 'text', text: { body: texto.slice(0, 4000) } }),
+      body: JSON.stringify({ messaging_product: 'whatsapp', recipient_type: 'individual', ...destino, type: 'text', text: { body: texto.slice(0, 4000) } }),
     });
     if (!r.ok) throw new Error(`graph ${r.status}`);
   };
 }
 
 // ---------------- Uma mensagem recebida ----------------
+// Campos que o bot não usa (internal_1p_only_data, parent_user_id, username...) são simplesmente ignorados.
 export async function processarMensagem(m, { rest, enviar, agora, log }) {
-  const from = String(m?.from || '');
+  const tel = m?.from == null ? '' : String(m.from);
+  let bsuid = m?.from_user_id == null ? '' : String(m.from_user_id);
   const wamid = String(m?.id || '');
-  if (!/^\d{8,15}$/.test(from) || !wamid || wamid.length > 200) return log('mensagem_invalida');
-  const userId = await buscarVinculo(rest, from);
-  // Daqui em diante, responde sempre para o "from" recebido, nunca para o número cadastrado no vínculo.
+  // BSUID fora do formato documentado: descarta só ele (segue pelo telefone), para não parar se a Meta mudar o formato.
+  if (bsuid && !BSUID.test(bsuid)) { log('user_id_meta_invalido'); bsuid = ''; }
+  if ((tel && !TELEFONE.test(tel)) || !(tel || bsuid) || !wamid || wamid.length > 200) return log('mensagem_invalida');
+  const userId = await buscarVinculo(rest, { from: tel, bsuid }, log);
+  // Responde sempre para quem mandou, exatamente como veio (o telefone; sem ele, o BSUID), nunca para o cadastrado.
+  const from = tel || bsuid;
   if (!userId) return log('numero_nao_vinculado', { fim: fim4(from) }); // silêncio: não confirma que o bot existe
   const u = doUsuario(rest, userId);
   // A Meta reenvia: o wamid é único no banco, e o repetido não grava nada.

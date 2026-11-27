@@ -116,7 +116,9 @@ Usa só a **API oficial da Meta** (WhatsApp Business Cloud API), recebida por um
 
 **Segurança do bot**
 - A função é publicada **sem JWT** (a Meta não manda um). A única porta de entrada é a assinatura `X-Hub-Signature-256` (HMAC-SHA256 do corpo bruto com o App Secret), conferida em tempo constante antes de ler o JSON. Sem ela ou errada: `401`.
-- Só números cadastrados em `whatsapp_vinculos` são atendidos. Qualquer outro é ignorado **em silêncio** (o bot nem responde).
+- Só quem está em `whatsapp_vinculos` é atendido. Qualquer outro é ignorado **em silêncio** (o bot nem responde). O vínculo é procurado primeiro pelo `from_user_id` da mensagem (o *user_id* da Meta, ex.: `BR.123…`) e, se não achar, pelo telefone. Celular do Brasil vale com e sem o 9 depois do DDD (a Meta às vezes manda sem). Número de outro país só vale exatamente como cadastrado.
+- Se o vínculo foi achado pelo telefone e a mensagem trouxe `from_user_id`, o bot grava esse valor em `user_id_meta` (só se ainda estiver vazio; nunca troca um já gravado). Assim continua funcionando se a Meta deixar de mandar o telefone.
+- A resposta vai para quem mandou, exatamente como veio: o telefone do `from`. Sem telefone, vai para o *user_id* no campo `recipient`, como manda a página [Business-scoped user IDs](https://developers.facebook.com/docs/whatsapp/business-scoped-user-ids) (conferida em 27/11/2026).
 - A função usa a service role (ignora o RLS), por isso todo acesso passa por `doUsuario()` em `bot.js`, que põe `user_id = <do vínculo>` em toda consulta, inserção e exclusão (há teste para isso).
 - A Meta reenvia mensagens: o `wamid` de cada uma é gravado em `whatsapp_mensagens` (único), e a repetida não grava nada.
 - No máximo 30 mensagens por hora por número; acima disso, avisa uma vez e ignora.
@@ -175,11 +177,17 @@ A URL da função fica `https://SEU-PROJECT-REF.supabase.co/functions/v1/whatsap
 
 **6. Banco e vínculo**
 1. No SQL Editor do Supabase, rode `supabase/003_whatsapp.sql` e depois `supabase/verificar_seguranca.sql` (as tabelas `whatsapp_*` devem mostrar `policies = 0` e nenhum acesso de `anon`/`authenticated`).
-2. Cadastre o **seu** celular (formato E.164: `+`, país, DDD, número, sem espaços). Rode no SQL Editor, sem salvar o arquivo no repositório:
+2. Cadastre o **seu** celular (formato E.164: `+`, país, DDD, número, sem espaços; no Brasil, com ou sem o 9, tanto faz). Rode no SQL Editor, sem salvar o arquivo no repositório:
 ```sql
 insert into public.whatsapp_vinculos (telefone_e164, user_id)
-select '+55DDDNUMERO', id from auth.users where email = 'SEU-EMAIL';
+select '+55DDNUMERO', id from auth.users where email = 'SEU-EMAIL';
 ```
+   Se já souber o seu *user_id* da Meta (aparece no webhook como `from_user_id`, ex.: `BR.NUMEROS`), pode vincular só por ele, ou pelos dois. Não precisa: na 1ª mensagem que casar pelo telefone, o bot grava sozinho.
+```sql
+insert into public.whatsapp_vinculos (user_id_meta, user_id)
+select 'BR.SEU-USER-ID-DA-META', id from auth.users where email = 'SEU-EMAIL';
+```
+   Se você trocar de número, a Meta gera um *user_id* novo: apague o vínculo antigo e cadastre de novo.
 3. Mande `ajuda` para o número do bot. Se nada voltar: **Edge Functions → whatsapp → Logs** mostra eventos como `assinatura_invalida`, `numero_nao_vinculado` (com os 4 últimos dígitos, para conferir o número cadastrado) ou `erro_interno`.
 
 Para revogar: apague a linha em `whatsapp_vinculos`; para cortar de vez, gere um novo token no System User (o antigo deixa de valer) ou remova o webhook.

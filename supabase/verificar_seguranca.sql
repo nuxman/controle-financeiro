@@ -32,6 +32,16 @@ select c.relname as tabela, c.relrowsecurity as rls, c.relforcerowsecurity as rl
 from pg_class c join pg_namespace n on n.oid = c.relnamespace
 where n.nspname = 'public' and c.relname in ('whatsapp_vinculos', 'whatsapp_mensagens');
 
+-- whatsapp_vinculos (003): telefone e user_id_meta opcionais (pelo menos um), cada um único. Esperado:
+-- telefone_e164 e user_id_meta com nullable = YES, e as 2 últimas colunas = true.
+select column_name, is_nullable as nullable from information_schema.columns
+where table_schema = 'public' and table_name = 'whatsapp_vinculos' and column_name in ('telefone_e164', 'user_id_meta') order by 1;
+select
+  (select count(*) = 2 from pg_indexes where schemaname = 'public' and tablename = 'whatsapp_vinculos'
+     and indexname in ('whatsapp_vinculos_telefone_unico', 'whatsapp_vinculos_user_id_meta_unico') and indexdef like 'CREATE UNIQUE%') as unicos_esperado_true,
+  (select count(*) = 3 from pg_constraint where conrelid = 'public.whatsapp_vinculos'::regclass
+     and conname in ('whatsapp_vinculos_algum_id', 'whatsapp_vinculos_telefone_e164_check', 'whatsapp_vinculos_user_id_meta_check')) as regras_esperado_true;
+
 -- Colunas origem e wamid em lancamentos e parcelas (deve listar 4 linhas).
 select table_name, column_name from information_schema.columns
 where table_schema = 'public' and table_name in ('lancamentos', 'parcelas') and column_name in ('origem', 'wamid') order by 1, 2;

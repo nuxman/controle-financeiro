@@ -7,11 +7,39 @@
 
 -- ---------- Quem pode falar com o bot ----------
 -- Só a Edge Function (service role) lê esta tabela: sem policy para authenticated, e anon sem permissão.
+-- Vínculo por telefone (E.164) e/ou pelo user_id da Meta (BSUID, ex.: BR.123...). O bot preenche o user_id_meta
+-- sozinho na 1ª mensagem que casar pelo telefone: assim continua funcionando se a Meta deixar de mandar o número.
 create table if not exists public.whatsapp_vinculos (
-  telefone_e164 text primary key check (telefone_e164 ~ '^\+[1-9][0-9]{7,14}$'),
+  id            bigint generated always as identity primary key,
+  telefone_e164 text,
+  user_id_meta  text,
   user_id       uuid not null references auth.users(id) on delete cascade,
   created_at    timestamptz not null default now()
 );
+
+-- Tabela criada pela versão anterior (telefone como chave primária): passa para a forma acima sem perder linhas.
+alter table public.whatsapp_vinculos add column if not exists user_id_meta text;
+alter table public.whatsapp_vinculos add column if not exists id bigint generated always as identity;
+do $$
+begin
+  if exists (select 1 from pg_constraint where conrelid = 'public.whatsapp_vinculos'::regclass
+             and contype = 'p' and pg_get_constraintdef(oid) like '%telefone_e164%') then
+    alter table public.whatsapp_vinculos drop constraint whatsapp_vinculos_pkey;
+    alter table public.whatsapp_vinculos add constraint whatsapp_vinculos_pkey primary key (id);
+  end if;
+end $$;
+alter table public.whatsapp_vinculos alter column telefone_e164 drop not null;
+alter table public.whatsapp_vinculos drop constraint if exists whatsapp_vinculos_telefone_e164_check;
+alter table public.whatsapp_vinculos add constraint whatsapp_vinculos_telefone_e164_check
+  check (telefone_e164 is null or telefone_e164 ~ '^\+[1-9][0-9]{7,14}$');
+alter table public.whatsapp_vinculos drop constraint if exists whatsapp_vinculos_user_id_meta_check;
+alter table public.whatsapp_vinculos add constraint whatsapp_vinculos_user_id_meta_check
+  check (user_id_meta is null or user_id_meta ~ '^[A-Z]{2}\.[A-Za-z0-9]{1,128}$');
+alter table public.whatsapp_vinculos drop constraint if exists whatsapp_vinculos_algum_id;
+alter table public.whatsapp_vinculos add constraint whatsapp_vinculos_algum_id
+  check (telefone_e164 is not null or user_id_meta is not null);
+create unique index if not exists whatsapp_vinculos_telefone_unico on public.whatsapp_vinculos (telefone_e164);
+create unique index if not exists whatsapp_vinculos_user_id_meta_unico on public.whatsapp_vinculos (user_id_meta);
 
 -- ---------- Mensagens já recebidas (a Meta reenvia: o wamid repetido é ignorado) ----------
 -- Guarda só o id da mensagem e a hora, nunca o texto nem o telefone. Também serve para o limite por hora.
