@@ -52,3 +52,13 @@ select p.prosecdef as security_definer_esperado_false,
        has_function_privilege('authenticated', p.oid, 'execute') as authenticated_esperado_false,
        has_function_privilege('service_role', p.oid, 'execute') as service_role_esperado_true
 from pg_proc p where p.oid = 'public.gastos_por_mes(uuid, date)'::regprocedure;
+
+-- Permissões do bot (rode depois do 004_permissoes_bot.sql). Esperado: todas as colunas "true".
+select
+  has_table_privilege('service_role', 'public.whatsapp_vinculos', 'select')  as vinculos_ler,
+  has_table_privilege('service_role', 'public.whatsapp_vinculos', 'update')  as vinculos_gravar_meta,
+  has_table_privilege('service_role', 'public.whatsapp_mensagens', 'insert') as mensagens_gravar,
+  has_table_privilege('service_role', 'public.lancamentos', 'insert')        as lancamentos_gravar,
+  has_table_privilege('service_role', 'public.lancamentos', 'delete')        as lancamentos_desfazer,
+  has_table_privilege('service_role', 'public.parcelas', 'insert')           as parcelas_gravar,
+  has_table_privilege('service_role', 'public.config', 'select')             as config_ler;
