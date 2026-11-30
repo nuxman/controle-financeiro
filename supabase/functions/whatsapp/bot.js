@@ -76,7 +76,12 @@ export function restSupabase(url, chave, fetchFn = fetch) {
       headers: { ...auth, 'Content-Type': 'application/json', Prefer: prefer },
       body: corpo === undefined ? undefined : JSON.stringify(corpo),
     });
-    if (!r.ok) throw new Error(`rest ${r.status}`);
+    if (!r.ok) {
+      // Só o código do PostgREST/Postgres (ex.: 42501, PGRST301): a mensagem pode conter valores da linha.
+      let codigo = '';
+      try { codigo = String((await r.json())?.code ?? '').replace(/[^\w.]/g, '').slice(0, 12); } catch { /* sem corpo */ }
+      throw new Error(`rest ${r.status} ${tabela}${codigo ? ' ' + codigo : ''}`);
+    }
     return r.status === 204 ? null : r.json();
   };
 }
@@ -221,8 +226,23 @@ export function enviarWhatsApp(env, fetchFn = fetch) {
       headers: { Authorization: `Bearer ${env.WHATSAPP_TOKEN}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ messaging_product: 'whatsapp', recipient_type: 'individual', ...destino, type: 'text', text: { body: texto.slice(0, 4000) } }),
     });
-    if (!r.ok) throw new Error(`graph ${r.status}`);
+    if (!r.ok) {
+      // Só os códigos numéricos de erro da Meta (ex.: 190 token inválido, 131030 destinatário não permitido).
+      let codigos = '';
+      try {
+        const e = (await r.json())?.error ?? {};
+        codigos = [e.code, e.error_subcode].filter((x) => Number.isInteger(x)).join(' ');
+      } catch { /* sem corpo */ }
+      throw new Error(`graph ${r.status}${codigos ? ' ' + codigos : ''}`);
+    }
   };
+}
+
+// Motivo do erro_interno para o log, sem dados pessoais: só mensagens que nós mesmos geramos (formato conhecido).
+const MOTIVO_SEGURO = /^(rest \d{3} [a-z_]+( [\w.]+)?|graph \d{3}( \d+){0,2}|chave do Supabase ausente ou não é secreta|config do envio inválida|destinatário inválido|tabela não permitida|user_id inválido|id inválido)$/;
+export function motivoSeguro(e) {
+  const msg = String(e?.message ?? '');
+  return MOTIVO_SEGURO.test(msg) ? msg : `outro:${String(e?.name ?? 'Error').replace(/[^\w]/g, '').slice(0, 30)}`;
 }
 
 // ---------------- Uma mensagem recebida ----------------
@@ -292,7 +312,7 @@ export function criarHandler(deps) {
       let msgs;
       try { msgs = mensagensDoPayload(JSON.parse(corpo)); } catch { return log('json_invalido'); }
       for (const m of msgs) {
-        try { await processarMensagem(m, { ...deps, log, agora: deps.agora() }); } catch { log('erro_interno'); }
+        try { await processarMensagem(m, { ...deps, log, agora: deps.agora() }); } catch (e) { log('erro_interno', { motivo: motivoSeguro(e) }); }
       }
     })();
     deps.emSegundoPlano(trabalho);

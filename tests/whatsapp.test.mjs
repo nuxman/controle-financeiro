@@ -581,3 +581,26 @@ Até o fim do mês: ${brl(r.disponivel)}.`);
   // nenhuma leitura de lançamentos chegou perto do corte de 1000 linhas
   assert.ok(!b.chamadas.some((c) => c.tabela === 'lancamentos' && c.metodo === 'GET' && !/data=eq\./.test(c.q) && !/limit=1/.test(c.q) && !/data=gte\.2026-11-21/.test(c.q)));
 });
+
+// ---------- Motivo do erro_interno no log (sem dados pessoais) ----------
+import { motivoSeguro } from '../supabase/functions/whatsapp/bot.js';
+
+test('erro do PostgREST vira motivo com status, tabela e código, sem a mensagem', async () => {
+  const fetchFalso = async () => new Response(JSON.stringify({ code: '42501', message: 'Failing row contains (+5569..., 45.00)' }), { status: 403 });
+  const rest = restSupabase('https://x.supabase.co', 'sb_secret_abc', fetchFalso);
+  const e = await rest('GET', 'whatsapp_vinculos', 'select=*').catch((x) => x);
+  assert.equal(motivoSeguro(e), 'rest 403 whatsapp_vinculos 42501');
+  assert.ok(!motivoSeguro(e).includes('5569'));
+});
+
+test('erro da Graph API vira motivo só com códigos numéricos', async () => {
+  const fetchFalso = async () => new Response(JSON.stringify({ error: { code: 190, error_subcode: 463, message: 'Token EAA... expirado para +5569...' } }), { status: 401 });
+  const enviar = enviarWhatsApp({ WHATSAPP_TOKEN: 'x', GRAPH_API_VERSION: 'v25.0', WHATSAPP_PHONE_NUMBER_ID: '123' }, fetchFalso);
+  const e = await enviar('556900000000', 'oi').catch((x) => x);
+  assert.equal(motivoSeguro(e), 'graph 401 190 463');
+});
+
+test('erro inesperado só mostra o tipo', () => {
+  assert.equal(motivoSeguro(new TypeError('Cannot read x of +5569999999999')), 'outro:TypeError');
+  assert.equal(motivoSeguro(null), 'outro:Error');
+});
