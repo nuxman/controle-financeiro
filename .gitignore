@@ -23,3 +23,5 @@ node_modules/
 # Segredos da Edge Function (o .env.example, só com nomes, fica)
 supabase/functions/.env
 !supabase/functions/.env.example
+
+supabase/.temp/
