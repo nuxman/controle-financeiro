@@ -10,7 +10,7 @@ join pg_namespace n on n.oid = c.relnamespace
 where n.nspname = 'public' and c.relkind = 'r'
 order by 1;
 -- Esperado em TODAS as linhas: rls = true, rls_forcado = true, policies = 1 (0 nas whatsapp_*, veja abaixo), anon_pode_ler = false, trava_dono = true.
--- Tabelas esperadas: compromissos, config, contas, importacoes, lancamentos, limites, parcelas, receitas (+ whatsapp_mensagens e whatsapp_vinculos depois do 003).
+-- Tabelas esperadas: compromissos, config, contas, importacoes, lancamentos, limites, parcelas, receitas (+ whatsapp_mensagens e whatsapp_vinculos depois do 003, sms_dispositivos depois do 005).
 
 -- A migração 002 foi aplicada? (deve listar 4 linhas)
 select table_name, column_name from information_schema.columns
@@ -62,3 +62,26 @@ select
   has_table_privilege('service_role', 'public.lancamentos', 'delete')        as lancamentos_desfazer,
   has_table_privilege('service_role', 'public.parcelas', 'insert')           as parcelas_gravar,
   has_table_privilege('service_role', 'public.config', 'select')             as config_ler;
+
+-- SMS do cartão (rode depois do 005_sms_cartao.sql). Esperado: todas as colunas "true".
+-- sms_dispositivos também aparece na 1ª consulta, com policies = 1 e trava_dono = true.
+select
+  (select count(*) = 2 from information_schema.columns where table_schema = 'public' and table_name = 'lancamentos'
+     and column_name in ('cartao_final', 'sms_hash'))                                                   as colunas_lancamentos,
+  (select count(*) = 1 from pg_indexes where schemaname = 'public' and tablename = 'lancamentos'
+     and indexname = 'lancamentos_sms_hash_unico' and indexdef like 'CREATE UNIQUE%' and indexdef like '%WHERE%') as hash_unico_parcial,
+  (select pg_get_constraintdef(oid) like '%sms%' from pg_constraint
+     where conrelid = 'public.lancamentos'::regclass and conname = 'lancamentos_origem_check')          as origem_aceita_sms,
+  (select count(*) = 2 from pg_constraint where conrelid = 'public.lancamentos'::regclass
+     and conname in ('lancamentos_cartao_final_check', 'lancamentos_sms_hash_check'))                    as regras_lancamentos,
+  (select relrowsecurity and relforcerowsecurity from pg_class where oid = 'public.sms_dispositivos'::regclass) as dispositivos_rls_forcado,
+  not has_table_privilege('anon', 'public.sms_dispositivos', 'select,insert,update,delete')              as anon_sem_acesso,
+  not has_table_privilege('authenticated', 'public.sms_dispositivos', 'delete')                          as dono_nao_apaga,
+  not has_column_privilege('authenticated', 'public.sms_dispositivos', 'token_hash', 'update')           as dono_nao_troca_hash,
+  not has_column_privilege('authenticated', 'public.sms_dispositivos', 'usos_janela', 'update')          as dono_nao_zera_limite,
+  has_column_privilege('authenticated', 'public.sms_dispositivos', 'revogado_em', 'update')              as dono_revoga,
+  has_table_privilege('service_role', 'public.sms_dispositivos', 'select')                               as funcao_le_dispositivo,
+  has_column_privilege('service_role', 'public.sms_dispositivos', 'usos_janela', 'update')               as funcao_conta_uso,
+  not has_column_privilege('service_role', 'public.sms_dispositivos', 'revogado_em', 'update')           as funcao_nao_desrevoga,
+  not has_table_privilege('service_role', 'public.sms_dispositivos', 'insert,delete')                    as funcao_nao_cria_nem_apaga,
+  has_table_privilege('service_role', 'public.lancamentos', 'insert')                                    as funcao_grava_lancamento;

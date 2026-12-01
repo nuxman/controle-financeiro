@@ -2,16 +2,16 @@
 // Deno (Edge Function, via index.ts) e no Node (testes em tests/whatsapp.test.mjs).
 // A lógica de parse e de cálculo é a do app: ../_shared/calc.js é cópia de js/calc.js (npm run copiar-calc).
 import { parseRapido, resumoMes, brl, mesDe, hojeEfetivo } from '../_shared/calc.js';
+import { doUsuario, motivoSeguro } from '../_shared/supabase.js';
+export { chaveDoSupabase, cabecalhosSupabase, restSupabase, doUsuario, motivoSeguro } from '../_shared/supabase.js';
 
 export const FUSO = 'America/Manaus';
 export const LIMITE_HORA = 30;
 const DESFAZER_MS = 15 * 60 * 1000;
 const MAX_CORPO = 256 * 1024;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const TELEFONE = /^\d{8,15}$/;
 // user_id da Meta (BSUID): país (ISO, 2 letras) + "." + até 128 alfanuméricos. Igual à regra do 003_whatsapp.sql.
 const BSUID = /^[A-Z]{2}\.[A-Za-z0-9]{1,128}$/;
-const TABELAS = new Set(['contas', 'receitas', 'compromissos', 'parcelas', 'lancamentos', 'config', 'whatsapp_vinculos', 'whatsapp_mensagens', 'rpc/gastos_por_mes']);
 const MEIOS = { debito: 'débito', credito: 'crédito', pix: 'pix', dinheiro: 'dinheiro' };
 export const NAO_ENTENDI = 'Não entendi. Ex.: 45 mercado pix';
 export const AJUDA = [
@@ -48,60 +48,7 @@ export async function assinaturaValida(segredo, corpo, cabecalho) {
 // Logs: nunca o texto da mensagem nem o telefone completo.
 export const fim4 = (tel) => String(tel || '').slice(-4);
 
-// ---------------- Banco (chave secreta: ignora o RLS) ----------------
-// Chave que o Supabase injeta na função. Nova: SUPABASE_SECRET_KEYS = {"default":"sb_secret_..."} (usa "default",
-// ou a primeira). Legada: SUPABASE_SERVICE_ROLE_KEY (JWT). Nenhuma das duas é definida à mão.
-export function chaveDoSupabase(secretKeysJson, serviceRoleKey) {
-  try {
-    const ks = JSON.parse(secretKeysJson || '{}');
-    const k = ks.default || Object.values(ks)[0];
-    if (k) return k;
-  } catch { /* cai na legada */ }
-  return serviceRoleKey || '';
-}
-
-// sb_secret_ não é JWT: vai só no apikey (com Authorization: Bearer o gateway recusa). JWT legado: apikey + Bearer.
-export function cabecalhosSupabase(chave) {
-  if (/^sb_secret_/.test(chave)) return { apikey: chave };
-  if (/^eyJ/.test(chave)) return { apikey: chave, Authorization: `Bearer ${chave}` };
-  throw new Error('chave do Supabase ausente ou não é secreta'); // publishable/anon não serve: o RLS bloquearia tudo
-}
-
-export function restSupabase(url, chave, fetchFn = fetch) {
-  const auth = cabecalhosSupabase(chave);
-  return async (metodo, tabela, consulta = '', corpo, prefer = 'return=representation') => {
-    if (!TABELAS.has(tabela)) throw new Error('tabela não permitida');
-    const r = await fetchFn(`${url}/rest/v1/${tabela}${consulta ? '?' + consulta : ''}`, {
-      method: metodo,
-      headers: { ...auth, 'Content-Type': 'application/json', Prefer: prefer },
-      body: corpo === undefined ? undefined : JSON.stringify(corpo),
-    });
-    if (!r.ok) {
-      // Só o código do PostgREST/Postgres (ex.: 42501, PGRST301): a mensagem pode conter valores da linha.
-      let codigo = '';
-      try { codigo = String((await r.json())?.code ?? '').replace(/[^\w.]/g, '').slice(0, 12); } catch { /* sem corpo */ }
-      throw new Error(`rest ${r.status} ${tabela}${codigo ? ' ' + codigo : ''}`);
-    }
-    return r.status === 204 ? null : r.json();
-  };
-}
-
-// ÚNICA porta de acesso aos dados de um usuário: toda leitura, escrita e exclusão leva user_id = o do vínculo.
-export function doUsuario(rest, userId) {
-  if (!UUID.test(String(userId))) throw new Error('user_id inválido');
-  const comDono = (q) => `user_id=eq.${userId}${q ? '&' + q : ''}`;
-  return {
-    userId,
-    listar: (tabela, q = '') => rest('GET', tabela, comDono(q)),
-    inserir: (tabela, linha, q = '', prefer) => rest('POST', tabela, q, { ...linha, user_id: userId }, prefer),
-    // Total gasto por mês, agregado no banco (não esbarra no limite de 1000 linhas do PostgREST).
-    gastosPorMes: (desde) => rest('POST', 'rpc/gastos_por_mes', '', { p_user: userId, p_desde: desde }),
-    apagar: async (tabela, id) => {
-      if (!UUID.test(String(id))) throw new Error('id inválido');
-      return rest('DELETE', tabela, comDono('id=eq.' + id));
-    },
-  };
-}
+// ---------------- Banco: em ../_shared/supabase.js (comum às funções whatsapp e sms) ----------------
 
 // Celular do Brasil pode chegar sem o nono dígito (55 DD 9XXXXXXX em vez de 55 DD 9 9XXXXXXX): tenta as duas formas.
 // Só quando os 8 dígitos sem o 9 começam com 6-9 (faixa antiga de celular; 2-5 é fixo). Outros países: como veio.
@@ -237,13 +184,6 @@ export function enviarWhatsApp(env, fetchFn = fetch) {
       throw new Error(`graph ${r.status}${codigos ? ' ' + codigos : ''}`);
     }
   };
-}
-
-// Motivo do erro_interno para o log, sem dados pessoais: só mensagens que nós mesmos geramos (formato conhecido).
-const MOTIVO_SEGURO = /^(rest \d{3} [a-z_]+( [\w.]+)?|graph \d{3}( \d+){0,2}|chave do Supabase ausente ou não é secreta|config do envio inválida|destinatário inválido|tabela não permitida|user_id inválido|id inválido)$/;
-export function motivoSeguro(e) {
-  const msg = String(e?.message ?? '');
-  return MOTIVO_SEGURO.test(msg) ? msg : `outro:${String(e?.name ?? 'Error').replace(/[^\w]/g, '').slice(0, 30)}`;
 }
 
 // ---------------- Uma mensagem recebida ----------------

@@ -120,3 +120,8 @@ test('moeda estrangeira: saldo = quantidade × cotação; API validada', () => {
   assert.deepEqual(c.cotacoesDaApi({ USDBRL: { bid: 'x' }, BTCBRL: { bid: '-1' } }), {});
   assert.deepEqual(c.cotacoesDaApi(null), {});
 });
+
+test('categorizar: lanchonete é restaurante/lanche', () => {
+  assert.equal(c.categorizar('LANCHONETE EXEMPLO'), 'Restaurantes e lanches');
+  assert.equal(c.categorizar('lanche'), 'Restaurantes e lanches');
+});

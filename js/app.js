@@ -43,7 +43,7 @@ if (erroConfig) {
 }
 
 const db = criarCliente(SUPABASE_URL, SUPABASE_ANON_KEY);
-const VAZIO = () => ({ contas: [], receitas: [], compromissos: [], parcelas: [], lancamentos: [], config: null, limites: [], importacoes: [] });
+const VAZIO = () => ({ contas: [], receitas: [], compromissos: [], parcelas: [], lancamentos: [], config: null, limites: [], importacoes: [], dispositivos: null });
 let dados = VAZIO();
 
 async function seguro(fn) {
@@ -85,12 +85,13 @@ $$('.abas button').forEach((b) => b.addEventListener('click', () => {
 async function carregar() {
   $('#erro-config').hidden = true;
   const ok = await seguro(async () => {
-    const [contas, receitas, compromissos, parcelas, lancamentos, config, limites, importacoes] = await Promise.all([
+    const [contas, receitas, compromissos, parcelas, lancamentos, config, limites, importacoes, dispositivos] = await Promise.all([
       db.listar('contas'), db.listar('receitas'), db.listar('compromissos'), db.listar('parcelas'),
       db.listar('lancamentos', 'data.desc'), db.listar('config', 'user_id.asc'), db.listar('limites', 'categoria.asc'),
       db.listar('importacoes').catch(() => null), // null = 002_evolucao.sql ainda não rodou
+      db.listar('sms_dispositivos', 'created_at.desc').catch(() => null), // null = 005_sms_cartao.sql ainda não rodou
     ]);
-    dados = { contas, receitas, compromissos, parcelas, lancamentos, config: config[0] || null, limites, importacoes: importacoes || [] };
+    dados = { contas, receitas, compromissos, parcelas, lancamentos, config: config[0] || null, limites, importacoes: importacoes || [], dispositivos };
     semMigracao = importacoes === null;
     renderTudo();
     return true;
@@ -101,7 +102,7 @@ async function carregar() {
   }
 }
 
-function renderTudo() { renderPainel(); renderCadastros(); preencherConfig(); }
+function renderTudo() { renderPainel(); renderCadastros(); preencherConfig(); renderSms(); }
 
 // ---------------- Painel ----------------
 const STATUS = { ok: ['Bem', 'ok'], atencao: ['Atenção', 'atencao'], ruim: ['Preocupante', 'ruim'], sem_dados: ['Faltam dados', 'neutro'] };
@@ -169,7 +170,7 @@ function renderPainel() {
 
   $('#ultimos').replaceChildren(...(dados.lancamentos.slice(0, 15).map((l) => h('li', {},
     h('span', { class: 'data' }, l.data.split('-').reverse().slice(0, 2).join('/')),
-    h('span', { class: 'desc' }, l.descricao || l.categoria, h('small', {}, ` ${l.categoria} · ${l.meio}`)),
+    h('span', { class: 'desc' }, l.descricao || l.categoria, h('small', {}, ` ${l.categoria} · ${l.meio}` + (l.origem === 'sms' ? ` · sms · final ${l.cartao_final || '?'}` : ''))),
     h('strong', {}, c.brl(l.valor)),
     h('button', { type: 'button', class: 'mini', 'aria-label': 'Apagar', onclick: () => apagar('lancamentos', l.id) }, '✕')))));
   if (!dados.lancamentos.length) $('#ultimos').append(h('li', { class: 'nota' }, 'Nada lançado ainda. Use a aba Lançar.'));
@@ -392,6 +393,43 @@ $('#form-config').addEventListener('submit', async (ev) => {
     await carregar(); aviso('Preferências salvas.');
   });
 });
+
+// ---------------- Celular (SMS do cartão) ----------------
+// O token nasce aqui no navegador e aparece UMA vez. Só o SHA-256 dele vai para o banco (via RLS, como dono).
+$('#sms-url').textContent = `${SUPABASE_URL}/functions/v1/sms`;
+const dataHora = (iso) => (iso ? new Date(iso).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : '—');
+
+function renderSms() {
+  const ds = dados.dispositivos;
+  $('#form-sms').hidden = ds === null;
+  $('#sms-lista').replaceChildren(...(ds === null ? [h('li', { class: 'nota atencao' }, 'Rode supabase/005_sms_cartao.sql no SQL Editor para usar.')]
+    : ds.length ? ds.map((d) => h('li', {},
+      h('span', { class: 'desc' }, d.nome, h('small', {}, ` criado ${dataHora(d.created_at)} · último uso ${dataHora(d.ultimo_uso)}` + (d.revogado_em ? ` · revogado ${dataHora(d.revogado_em)}` : ''))),
+      d.revogado_em ? null : h('button', { type: 'button', class: 'mini', onclick: () => revogarSms(d) }, 'Revogar')))
+      : [h('li', { class: 'nota' }, 'Nenhum celular cadastrado.')]));
+}
+
+$('#form-sms').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const nome = ev.target.nome.value.trim().slice(0, 40);
+  if (!nome) return;
+  const b = crypto.getRandomValues(new Uint8Array(32));
+  const token = btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const ok = await seguro(async () => { await db.inserir('sms_dispositivos', { nome, token_hash: await sha256(token) }); await carregar(); return true; });
+  if (!ok) return;
+  const caixa = $('#sms-token');
+  caixa.replaceChildren(
+    h('p', { class: 'alerta' }, 'Guarde agora, ele não será mostrado de novo. Cole no MacroDroid: Authorization: Bearer <token>.'),
+    h('p', {}, h('code', {}, token)),
+    h('button', { type: 'button', class: 'sec', onclick: () => navigator.clipboard.writeText(token).then(() => aviso('Token copiado.'), () => aviso('Não consegui copiar: selecione e copie à mão.', 'atencao')) }, 'Copiar'),
+    h('button', { type: 'button', class: 'sec', onclick: () => { caixa.replaceChildren(); caixa.hidden = true; } }, 'Já guardei'));
+  caixa.hidden = false;
+});
+
+async function revogarSms(d) {
+  if (!confirm(`Revogar o token de "${d.nome}"? O celular para de lançar na hora.`)) return;
+  await seguro(async () => { await db.atualizar('sms_dispositivos', d.id, { revogado_em: new Date().toISOString() }); await carregar(); aviso('Token revogado.'); });
+}
 
 // ---------------- Importar PDF ----------------
 // O PDF é lido aqui, no navegador. Só as linhas confirmadas vão para o Supabase.

@@ -11,7 +11,7 @@ const PALAVRAS = [
   ['Compras', /mercado\s?livre|shein|amazon|magalu|shopee/i],
   ['Mercado', /mercad|supermerc|feira|hortifruti|padaria|açougue|acougue|assai|atacad/i],
   ['Combustível e transporte', /combust|gasolina|posto|uber|99|taxi|táxi|estaciona|park|onibus|ônibus|pedágio|pedagio/i],
-  ['Restaurantes e lanches', /restaur|lanche|almoço|almoco|jantar|pizza|burger|hamb|ifood|delivery|café|cafe|bar\b|pub|churras|sorvete|açaí|acai/i],
+  ['Restaurantes e lanches', /restaur|lanch|almoço|almoco|jantar|pizza|burger|hamb|ifood|delivery|café|cafe|bar\b|pub|churras|sorvete|açaí|acai/i],
   ['Saúde e farmácia', /farm|drog|remédio|remedio|médic|medic|consulta|dentist|exame|hospital|ótica|otica/i],
   ['Casa e contas', /luz|energia|água|agua|internet|aluguel|condom|gás|gas\b|telefone|celular|claro|vivo|tim\b|lavanderia/i],
   ['Assinaturas', /netflix|spotify|disney|globoplay|youtube|prime|hbo|max\b|apple|icloud|chatgpt|claude|xbox|assinatura/i],

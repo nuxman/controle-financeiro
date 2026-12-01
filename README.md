@@ -90,6 +90,7 @@ PDF com senha: o app pede a senha num campo de senha, usa só para abrir o arqui
 | Valores absurdos | `CHECK` no banco (valor > 0, limites de tamanho, mês sempre dia 1) |
 | CSRF | Não se aplica: a autenticação vai no cabeçalho `Authorization`, não em cookie |
 | Alguém usar o bot do WhatsApp ou forjar o webhook | Assinatura HMAC da Meta conferida em tempo constante; só números em `whatsapp_vinculos`, os demais ignorados em silêncio; toda consulta filtrada por `user_id`; limite de 30/hora; segredos só em `supabase secrets` |
+| Alguém forjar compras pela função `sms` | Token de 32 bytes por celular, só o SHA-256 no banco, revogável no app; toda gravação com o `user_id` do dispositivo; limite de 60/hora; repetida não grava (índice único) |
 
 **CSP** (`<meta>` no `index.html`): `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src https://*.supabase.co https://economia.awesomeapi.com.br; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'`.
 - `connect-src … https://economia.awesomeapi.com.br`: só para o botão opcional **Atualizar cotação** (dólar e bitcoin). Escolhida por ser uma única API pública brasileira, sem chave, com CORS aberto, que devolve USD-BRL e BTC-BRL numa só chamada (`/json/last/USD-BRL,BTC-BRL`). A requisição não leva nenhum dado seu (sem cookies, sem referrer, sem quantidade). Se ela falhar, a cotação manual continua funcionando. Para não usar, apague esse domínio da CSP: o botão passa a avisar que não conseguiu e segue o manual.
@@ -198,6 +199,18 @@ Para revogar: apague a linha em `whatsapp_vinculos`; para cortar de vez, gere um
 - Sem forma de pagamento cadastrada na conta do WhatsApp, a Meta **bloqueia** as respostas depois das 1.000 do mês (não cobra).
 - Mensagens **iniciadas pelo bot** fora da janela de 24h (ex.: resumo diário) exigem *template* aprovado e são cobradas por mensagem (categoria utilidade). Por isso o resumo diário não faz parte desta etapa.
 - Os preços mudam: confira as páginas acima antes de cadastrar pagamento.
+
+## Compras do cartão por SMS
+O celular (app MacroDroid) repassa a notificação "COMPRA APROVADA" do Bradesco Cartões para a Edge Function `sms`,
+que grava um lançamento de **crédito** (`origem = 'sms'`, com o final do cartão). Aviso de limite, compra parcelada
+(formato ainda sem exemplo) e qualquer outro texto são ignorados sem gravar.
+1. No SQL Editor, rode `supabase/005_sms_cartao.sql` e depois `supabase/verificar_seguranca.sql` (bloco "SMS do cartão": tudo `true`).
+2. `supabase functions deploy sms --no-verify-jwt` (a porta de entrada é o token do celular, não JWT).
+3. No app, **Cadastros → Celular (SMS do cartão) → Gerar token para o celular**. O token aparece uma vez; a URL está no mesmo card.
+4. No MacroDroid: POST para a URL, `Authorization: Bearer <token>`, `Content-Type: application/json`, corpo `{"texto": "..."}`.
+   Resultado em **Edge Functions → sms → Logs** (`sms_gravado`, `sms_repetido`, `formato_desconhecido`, `token_invalido`...).
+- A hora da mensagem é de Brasília; a data gravada é a de Porto Velho. Compra com data mais de 1 dia no futuro ou 90 no passado é ignorada.
+- Duas compras idênticas (cartão, valor, estabelecimento) no mesmo minuto contam como uma só.
 
 ## Versão
 A versão aparece no rodapé do app. A cada mudança publicada, aumente o número em `js/versao.js` **e** em `versao.json` (o teste `tests/versao.test.mjs` confere que são iguais): MENOR para funcionalidade nova, CORREÇÃO para conserto.

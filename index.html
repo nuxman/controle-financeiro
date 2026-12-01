@@ -174,6 +174,19 @@
             <button type="submit">Salvar</button>
           </form>
         </div>
+        <div class="card" id="sms-celular">
+          <h2>Celular (SMS do cartão)</h2>
+          <p class="nota">As mensagens de compra do cartão que chegam no celular podem virar lançamentos sozinhas (app MacroDroid, veja o README). Cada celular usa um token; só o hash dele fica guardado.</p>
+          <p class="nota">URL para colar no MacroDroid: <code id="sms-url"></code></p>
+          <form id="form-sms">
+            <div class="linha">
+              <label>Nome do celular <input type="text" name="nome" maxlength="40" required value="Celular"></label>
+            </div>
+            <button type="submit">Gerar token para o celular</button>
+          </form>
+          <div id="sms-token" hidden></div>
+          <ul class="lista" id="sms-lista"></ul>
+        </div>
         <div id="cadastros"></div>
       </section>
     </div>
