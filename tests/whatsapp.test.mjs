@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { criarHandler, assinar, doUsuario, iguais, AJUDA, NAO_ENTENDI, LIMITE_HORA, restSupabase, chaveDoSupabase, telefonesCandidatos, enviarWhatsApp } from '../supabase/functions/whatsapp/bot.js';
+import { criarHandler, statusDoPayload, assinar, doUsuario, iguais, AJUDA, NAO_ENTENDI, LIMITE_HORA, restSupabase, chaveDoSupabase, telefonesCandidatos, enviarWhatsApp } from '../supabase/functions/whatsapp/bot.js';
 import { resumoMes } from '../js/calc.js';
 
 const SEGREDO = 'segredo-de-teste';
@@ -623,4 +623,14 @@ test('erro dentro de um comando: loga o motivo seguro e ainda responde', async (
   await s.msg('hoje');
   assert.match(s.ultima(), /Não consegui registrar agora/);
   assert.ok(s.logs.some((l) => l.includes('"erro_comando"') && l.includes('"motivo":"rest 400 lancamentos 42703"')));
+});
+
+test('aviso de entrega: só status e código do erro, sem telefone', () => {
+  const j = { entry: [{ changes: [{ field: 'messages', value: { statuses: [
+    { id: 'wamid.x', status: 'failed', recipient_id: '5569999999999', errors: [{ code: 131047, title: 'Re-engagement message' }] },
+    { id: 'wamid.y', status: 'delivered', recipient_id: '5569999999999' },
+    { id: 'wamid.z', status: 'algo<script>' },
+  ] } }] }] };
+  assert.deepEqual(statusDoPayload(j), [{ status: 'failed', codigo: 131047 }, { status: 'delivered' }, { status: 'outro' }]);
+  assert.deepEqual(statusDoPayload({}), []);
 });

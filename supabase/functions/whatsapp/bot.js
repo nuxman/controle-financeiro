@@ -289,6 +289,22 @@ export function mensagensDoPayload(j) {
   return out;
 }
 
+// Avisos de entrega das respostas do bot (sent/delivered/read/failed). Só o status e o código numérico do erro:
+// o resto do aviso traz o telefone de quem recebeu.
+const STATUS_ENVIO = new Set(['sent', 'delivered', 'read', 'failed']);
+export function statusDoPayload(j) {
+  const out = [];
+  for (const e of j?.entry || []) for (const c of e?.changes || []) {
+    if (c?.field !== 'messages') continue;
+    for (const s of c?.value?.statuses || []) {
+      const status = STATUS_ENVIO.has(s?.status) ? s.status : 'outro';
+      const codigo = s?.errors?.[0]?.code;
+      out.push(Number.isInteger(codigo) ? { status, codigo } : { status });
+    }
+  }
+  return out;
+}
+
 // ---------------- Webhook ----------------
 // deps: { env, rest, enviar, agora: () => Date, log, emSegundoPlano: (promise) => void }
 export function criarHandler(deps) {
@@ -311,7 +327,9 @@ export function criarHandler(deps) {
     // Daqui em diante, sempre 200 (senão a Meta fica reenviando). O trabalho continua depois da resposta.
     const trabalho = (async () => {
       let msgs;
-      try { msgs = mensagensDoPayload(JSON.parse(corpo)); } catch { return log('json_invalido'); }
+      let j;
+      try { j = JSON.parse(corpo); msgs = mensagensDoPayload(j); } catch { return log('json_invalido'); }
+      for (const st of statusDoPayload(j)) log('status_envio', st);
       for (const m of msgs) {
         try { await processarMensagem(m, { ...deps, log, agora: deps.agora() }); } catch (e) { log('erro_interno', { motivo: motivoSeguro(e) }); }
       }
