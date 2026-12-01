@@ -189,9 +189,10 @@ export async function responder(u, texto, wamid, agora) {
   }
 
   if (cmd === 'desfazer') {
-    const q = 'select=id,valor,valor_parcela,quantidade,descricao,created_at&origem=eq.whatsapp&order=created_at.desc&limit=1';
-    const [l] = await u.listar('lancamentos', q);
-    const [p] = await u.listar('parcelas', q);
+    // Cada tabela com as SUAS colunas: o PostgREST recusa (400 42703) select com coluna que não existe.
+    const filtro = '&origem=eq.whatsapp&order=created_at.desc&limit=1';
+    const [l] = await u.listar('lancamentos', 'select=id,valor,descricao,created_at' + filtro);
+    const [p] = await u.listar('parcelas', 'select=id,valor_parcela,quantidade,descricao,created_at' + filtro);
     const [tabela, ult] = !p || (l && l.created_at >= p.created_at) ? ['lancamentos', l] : ['parcelas', p];
     if (!ult || agora.getTime() - Date.parse(ult.created_at) > DESFAZER_MS) return 'Nada para desfazer (só vale para o último lançamento feito aqui nos últimos 15 minutos).';
     await u.apagar(tabela, ult.id);
@@ -272,8 +273,8 @@ export async function processarMensagem(m, { rest, enviar, agora, log }) {
   let resposta;
   try {
     resposta = m.type === 'text' ? await responder(u, m.text?.body, wamid, agora) : NAO_ENTENDI;
-  } catch {
-    log('erro_comando', { fim: fim4(from) });
+  } catch (e) {
+    log('erro_comando', { fim: fim4(from), motivo: motivoSeguro(e) });
     resposta = 'Não consegui registrar agora. Tente de novo em instantes.';
   }
   await enviar(from, resposta);

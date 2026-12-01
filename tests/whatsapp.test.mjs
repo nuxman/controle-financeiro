@@ -13,6 +13,13 @@ const AGORA = new Date('2026-11-27T15:00:00Z'); // 11h em Manaus
 
 // ---------- PostgREST falso em memória (entende eq/gte/lte, order, limit, on_conflict, max_rows) ----------
 const MAX_ROWS = 1000;
+
+// Colunas de schema.sql + 002 + 003 (origem, wamid, importacao_id).
+const COLUNAS = {
+  lancamentos: new Set(['id', 'user_id', 'data', 'valor', 'categoria', 'descricao', 'meio', 'created_at', 'importacao_id', 'origem', 'wamid']),
+  parcelas: new Set(['id', 'user_id', 'descricao', 'categoria', 'cartao', 'valor_parcela', 'primeiro_mes', 'quantidade', 'created_at', 'importacao_id', 'origem', 'wamid']),
+};
+
 function bancoFalso() {
   const t = {
     whatsapp_vinculos: [{ telefone_e164: '+' + EU, user_id: U1 }, { telefone_e164: '+' + OUTRO, user_id: U2 }],
@@ -42,6 +49,9 @@ function bancoFalso() {
       return Object.entries(por).sort().map(([mes, total]) => ({ mes, total: String(total) }));
     }
     if (metodo === 'GET') {
+      // Igual ao PostgREST: coluna inexistente no select dá 400 42703 (colunas reais das migrações).
+      const cols = COLUNAS[tabela];
+      if (cols && opts.select && opts.select !== '*') for (const c of opts.select.split(',')) if (!cols.has(c)) throw new Error(`rest 400 ${tabela} 42703`);
       let r = t[tabela].filter((x) => passa(x, fs)).map((x) => ({ ...x }));
       if (opts.order) r.sort((a, b) => (a[opts.order[0]] < b[opts.order[0]] ? -1 : 1) * (opts.order[1] === 'desc' ? -1 : 1));
       return r.slice(0, Math.min(opts.limit || MAX_ROWS, MAX_ROWS)); // o PostgREST corta em max_rows (1000)
@@ -603,4 +613,14 @@ test('erro da Graph API vira motivo só com códigos numéricos', async () => {
 test('erro inesperado só mostra o tipo', () => {
   assert.equal(motivoSeguro(new TypeError('Cannot read x of +5569999999999')), 'outro:TypeError');
   assert.equal(motivoSeguro(null), 'outro:Error');
+});
+
+test('erro dentro de um comando: loga o motivo seguro e ainda responde', async () => {
+  const b = bancoFalso();
+  const rest = b.rest;
+  b.rest = async (metodo, tabela, ...r) => { if (metodo === 'GET' && tabela === 'lancamentos') throw new Error('rest 400 lancamentos 42703'); return rest(metodo, tabela, ...r); };
+  const s = montar(b);
+  await s.msg('hoje');
+  assert.match(s.ultima(), /Não consegui registrar agora/);
+  assert.ok(s.logs.some((l) => l.includes('"erro_comando"') && l.includes('"motivo":"rest 400 lancamentos 42703"')));
 });
