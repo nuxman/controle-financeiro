@@ -85,3 +85,16 @@ select
   not has_column_privilege('service_role', 'public.sms_dispositivos', 'revogado_em', 'update')           as funcao_nao_desrevoga,
   not has_table_privilege('service_role', 'public.sms_dispositivos', 'insert,delete')                    as funcao_nao_cria_nem_apaga,
   has_table_privilege('service_role', 'public.lancamentos', 'insert')                                    as funcao_grava_lancamento;
+
+-- SMS parcelado (rode depois do 006_sms_parcelas.sql). Esperado: todas as colunas "true".
+select
+  (select count(*) = 2 from information_schema.columns where table_schema = 'public' and table_name = 'parcelas'
+     and column_name in ('cartao_final', 'sms_hash'))                                                   as colunas_parcelas,
+  (select count(*) = 1 from pg_indexes where schemaname = 'public' and tablename = 'parcelas'
+     and indexname = 'parcelas_sms_hash_unico' and indexdef like 'CREATE UNIQUE%' and indexdef like '%WHERE%') as hash_unico_parcial,
+  (select pg_get_constraintdef(oid) like '%sms%' from pg_constraint
+     where conrelid = 'public.parcelas'::regclass and conname = 'parcelas_origem_check')                as origem_aceita_sms,
+  (select count(*) = 2 from pg_constraint where conrelid = 'public.parcelas'::regclass
+     and conname in ('parcelas_cartao_final_check', 'parcelas_sms_hash_check'))                         as regras_parcelas,
+  has_table_privilege('service_role', 'public.parcelas', 'select')                                       as funcao_le_parcela,
+  has_table_privilege('service_role', 'public.parcelas', 'insert')                                       as funcao_grava_parcela;

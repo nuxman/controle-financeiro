@@ -202,9 +202,9 @@ Para revogar: apague a linha em `whatsapp_vinculos`; para cortar de vez, gere um
 
 ## Compras do cartão por SMS
 O celular (app MacroDroid) repassa a notificação "COMPRA APROVADA" do Bradesco Cartões para a Edge Function `sms`,
-que grava um lançamento de **crédito** (`origem = 'sms'`, com o final do cartão). Aviso de limite, compra parcelada
-(formato ainda sem exemplo) e qualquer outro texto são ignorados sem gravar.
-1. No SQL Editor, rode `supabase/005_sms_cartao.sql` e depois `supabase/verificar_seguranca.sql` (bloco "SMS do cartão": tudo `true`).
+que grava um lançamento de **crédito** (`origem = 'sms'`, com o final do cartão). Compra parcelada ("NO VALOR DE R$ X EM n X",
+n de 2 a 48, X = total) vira uma linha em **parcelas** a partir do mês da compra. Aviso de limite e qualquer outro texto são ignorados sem gravar.
+1. No SQL Editor, rode `supabase/005_sms_cartao.sql`, `supabase/006_sms_parcelas.sql` e depois `supabase/verificar_seguranca.sql` (blocos "SMS do cartão" e "SMS parcelado": tudo `true`).
 2. `supabase functions deploy sms --no-verify-jwt` (a porta de entrada é o token do celular, não JWT).
 3. No app, **Cadastros → Celular (SMS do cartão) → Gerar token para o celular**. O token aparece uma vez; a URL está no mesmo card.
 4. No MacroDroid: POST para a URL, `Authorization: Bearer <token>`, `Content-Type: application/json`, corpo `{"texto": "..."}`.

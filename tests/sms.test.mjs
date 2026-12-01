@@ -13,10 +13,15 @@ const COMPRA2 = 'BRADESCO CARTOES: COMPRA APROVADA NO CARTAO FINAL 0000 EM 01/12
 const AVISO = 'BRADESCO: Em 01/12, seu cartao final 0000 teve uma compra aprovada acima do limite disponivel. Este servico emergencial e isento de tarifa.';
 const compra = (data, hora, valor = '10,00', resto = 'LOJA FICTICIA  CIDADE') =>
   `BRADESCO CARTOES: COMPRA APROVADA NO CARTAO FINAL 0000 EM ${data} ${hora}. VALOR DE R$ ${valor} ${resto}.`;
+// Formato real da parcelada (sem ponto após a hora, "NO VALOR DE", "EM n X"); o valor é o TOTAL.
+const PARCELADA1 = 'BRADESCO CARTOES: COMPRA APROVADA NO CARTAO FINAL 0000 EM 29/11/2026 16:40 NO VALOR DE R$ 219,99 EM 2 X LOJA EXEMPLO COMER       PORTO VELHO.';
+const parcelada = (n, valor = '120,00', data = '01/12/2026') =>
+  `BRADESCO CARTOES: COMPRA APROVADA NO CARTAO FINAL 0000 EM ${data} 10:00 NO VALOR DE R$ ${valor} EM ${n} LOJA FICTICIA  CIDADE.`;
 
-// ---------- PostgREST falso: colunas reais (schema + 002 + 003 + 005), índice (user_id, sms_hash) ----------
+// ---------- PostgREST falso: colunas reais (schema + 002 + 003 + 005 + 006), índice (user_id, sms_hash) ----------
 const COLUNAS = {
   lancamentos: new Set(['id', 'user_id', 'data', 'valor', 'categoria', 'descricao', 'meio', 'created_at', 'importacao_id', 'origem', 'wamid', 'cartao_final', 'sms_hash']),
+  parcelas: new Set(['id', 'user_id', 'descricao', 'categoria', 'cartao', 'valor_parcela', 'primeiro_mes', 'quantidade', 'created_at', 'importacao_id', 'origem', 'wamid', 'cartao_final', 'sms_hash']),
   sms_dispositivos: new Set(['id', 'user_id', 'nome', 'token_hash', 'created_at', 'ultimo_uso', 'revogado_em', 'janela_inicio', 'usos_janela']),
 };
 
@@ -27,6 +32,7 @@ async function bancoFalso() {
       { id: 'dddddddd-0000-0000-0000-000000000002', user_id: U1, nome: 'Antigo', token_hash: await sha256Hex(TOKEN_REVOGADO), revogado_em: '2026-11-01T00:00:00Z', janela_inicio: null, usos_janela: 0 },
     ],
     lancamentos: [],
+    parcelas: [],
   };
   const chamadas = [];
   let n = 0;
@@ -52,7 +58,7 @@ async function bancoFalso() {
     if (metodo === 'PATCH') { recusaColunas(tabela, Object.keys(corpo)); for (const x of t[tabela].filter((x) => passa(x, fs))) Object.assign(x, corpo); return null; }
     if (metodo === 'POST') {
       recusaColunas(tabela, Object.keys(corpo));
-      if (tabela === 'lancamentos' && corpo.sms_hash && t.lancamentos.some((x) => x.user_id === corpo.user_id && x.sms_hash === corpo.sms_hash)) throw new Error('rest 409 lancamentos 23505');
+      if (corpo.sms_hash && t[tabela].some((x) => x.user_id === corpo.user_id && x.sms_hash === corpo.sms_hash)) throw new Error(`rest 409 ${tabela} 23505`);
       const linha = { id: `00000000-0000-0000-0000-${String(++n).padStart(12, '0')}`, ...corpo };
       t[tabela].push(linha);
       return [linha];
@@ -77,7 +83,7 @@ async function montar(banco) {
 
 // ---------- Parser ----------
 test('compra 1: estabelecimento e cidade separados por 2+ espaços', () => {
-  assert.deepEqual(lerMensagem(COMPRA1), { tipo: 'compra', cartaoFinal: '0000', data: '2026-11-30', hora: '20:57', centavos: 5990, estabelecimento: 'LANCHONETE EXEMPLO' });
+  assert.deepEqual(lerMensagem(COMPRA1), { tipo: 'compra', cartaoFinal: '0000', data: '2026-11-30', hora: '20:57', centavos: 5990, parcelas: 1, estabelecimento: 'LANCHONETE EXEMPLO' });
 });
 
 test('compra 2: espaços duplos dentro do nome; o separador é a ÚLTIMA sequência', () => {
@@ -112,11 +118,20 @@ test('quebras de linha, espaços nas pontas, minúsculas e acentos', () => {
   assert.equal(c.centavos, 5990);
 });
 
-test('parcelada: não grava (formato ainda desconhecido)', () => {
-  for (const r of ['LOJA FICTICIA PARC 01/03  CIDADE', 'LOJA PARC.01/03  CIDADE', 'LOJA PARC02  CIDADE', 'LOJA PARCELA 1 DE 3  CIDADE',
-    'COMPRA PARCELADO  CIDADE', 'COMPRA PARCELADA  CIDADE', 'LOJA FICTICIA 3X  CIDADE', 'LOJA EM 3 VEZES  CIDADE', 'LOJA 10 X  CIDADE']) {
-    assert.equal(lerMensagem(compra('01/12/2026', '10:00', '30,00', r)).tipo, 'desconhecido', r);
-  }
+test('parcelada: formato real, valor total e n', () => {
+  assert.deepEqual(lerMensagem(PARCELADA1), { tipo: 'compra', cartaoFinal: '0000', data: '2026-11-29', hora: '16:40', centavos: 21999, parcelas: 2, estabelecimento: 'LOJA EXEMPLO COMER' });
+  for (const n of ['12X', '12 X', '12x']) assert.equal(lerMensagem(parcelada(n)).parcelas, 12, n);
+  assert.equal(lerMensagem(parcelada('48X')).parcelas, 48);
+  assert.equal(lerMensagem(parcelada('2 x').toLowerCase()).parcelas, 2);
+});
+
+test('parcelada fora do formato: desconhecido', () => {
+  const casos = [parcelada('1X'), parcelada('1 X'), parcelada('49X'), parcelada('0X'), parcelada('100X'), parcelada('3X', '0,01'),
+    parcelada('3 VEZES'), parcelada('3'),
+    parcelada('2X').replace('10:00', '10:00.'),          // ponto após a hora é da à vista
+    parcelada('2X').replace('NO VALOR DE', 'VALOR DE'),  // "EM n X" no formato da à vista
+    parcelada('2X').replace(' EM 2X', '')];              // "NO VALOR DE" sem parcelas
+  for (const t of casos) assert.equal(lerMensagem(t).tipo, 'desconhecido', t);
 });
 
 test('lixo, vazio e data impossível', () => {
@@ -171,6 +186,50 @@ test('mensagem repetida: grava uma vez, a segunda responde 200 com sms_repetido'
   assert.ok(s.eventos().includes('sms_repetido'));
 });
 
+test('parcelada: grava em parcelas (2 x 110,00 a partir de 2026-11), não em lancamentos', async () => {
+  const s = await montar();
+  const r = await s.enviar(PARCELADA1.replace('219,99', '220,00'));
+  assert.equal(r.status, 200);
+  assert.deepEqual(await r.json(), { ok: true });
+  assert.equal(s.banco.t.lancamentos.length, 0);
+  const [p] = s.banco.t.parcelas;
+  assert.equal(s.banco.t.parcelas.length, 1);
+  assert.equal(p.user_id, U1);
+  assert.equal(p.descricao, 'Loja Exemplo Comer');
+  assert.equal(p.categoria, 'Compras');
+  assert.equal(p.cartao, 'crédito');
+  assert.equal(p.valor_parcela, 110);
+  assert.equal(p.quantidade, 2);
+  assert.equal(p.primeiro_mes, '2026-11-01');
+  assert.equal(p.origem, 'sms');
+  assert.equal(p.cartao_final, '0000');
+  assert.match(p.sms_hash, /^[0-9a-f]{64}$/);
+  assert.deepEqual(s.eventos(), ['sms_gravado']);
+});
+
+test('parcelada: 219,99 em 2x grava 110,00 (arredondado); 12X; mês da compra em Porto Velho', async () => {
+  const s = await montar();
+  await s.enviar(PARCELADA1);
+  assert.equal(s.banco.t.parcelas[0].valor_parcela, 110);
+  await s.enviar(parcelada('12X', '1.200,00'));
+  assert.equal(s.banco.t.parcelas[1].valor_parcela, 100);
+  assert.equal(s.banco.t.parcelas[1].quantidade, 12);
+  assert.equal(s.banco.t.parcelas[1].primeiro_mes, '2026-12-01');
+  // 00:30 de 01/12 em Brasília = 30/11 em Porto Velho → mês 2026-11
+  await s.enviar(parcelada('3X').replace('10:00', '00:30'));
+  assert.equal(s.banco.t.parcelas[2].primeiro_mes, '2026-11-01');
+});
+
+test('parcelada repetida: grava uma vez, a segunda é sms_repetido; outro n é outra compra', async () => {
+  const s = await montar();
+  assert.equal((await s.enviar(PARCELADA1)).status, 200);
+  assert.equal((await s.enviar(PARCELADA1.replace('2 X', '2X') + '\n')).status, 200);
+  assert.equal(s.banco.t.parcelas.length, 1);
+  assert.deepEqual(s.eventos(), ['sms_gravado', 'sms_repetido']);
+  await s.enviar(PARCELADA1.replace('2 X', '3 X'));
+  assert.equal(s.banco.t.parcelas.length, 2);
+});
+
 test('user_id do corpo é ignorado: grava sempre com o do dispositivo', async () => {
   const s = await montar();
   await s.enviar(COMPRA1, { user_id: U2, origem: 'app', meio: 'pix' });
@@ -186,7 +245,7 @@ test('atualiza o ultimo_uso do dispositivo', async () => {
   assert.equal(s.banco.t.sms_dispositivos[0].ultimo_uso, AGORA.toISOString());
 });
 
-test('PARC só como palavra: "PARCERIA LANCHES" é gravada normalmente', async () => {
+test('"PARCERIA LANCHES" à vista é gravada normalmente (sem detecção genérica de PARC)', async () => {
   assert.equal(lerMensagem(compra('01/12/2026', '10:00', '25,00', 'PARCERIA LANCHES  CIDADE')).estabelecimento, 'PARCERIA LANCHES');
   for (const r of ['XPARC 01  CIDADE', 'LOJA 3XL  CIDADE', 'LOJA FICTICIA  PARCAO']) assert.equal(lerMensagem(compra('01/12/2026', '10:00', '5,00', r)).tipo, 'compra', r);
   const s = await montar();
@@ -199,8 +258,8 @@ test('PARC só como palavra: "PARCERIA LANCHES" é gravada normalmente', async (
 // ---------- Handler: ignorados ----------
 test('aviso de limite, parcelada e lixo: 200 e nada gravado', async () => {
   const s = await montar();
-  for (const t of [AVISO, compra('01/12/2026', '10:00', '90,00', 'LOJA PARC 01/03  CIDADE'), 'lixo', '']) assert.equal((await s.enviar(t)).status, 200);
-  assert.equal(s.banco.t.lancamentos.length, 0);
+  for (const t of [AVISO, parcelada('49X'), 'lixo', '']) assert.equal((await s.enviar(t)).status, 200);
+  assert.equal(s.banco.t.lancamentos.length + s.banco.t.parcelas.length, 0);
   assert.deepEqual(s.eventos(), ['aviso_ignorado', 'formato_desconhecido', 'formato_desconhecido', 'formato_desconhecido']);
 });
 
