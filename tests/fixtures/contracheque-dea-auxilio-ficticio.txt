@@ -1,0 +1,29 @@
+                                                        Demonstrativo de Pagamento
+                                                            Referência Novembro/2026
+                                                  Auxílio-Saúde - 4º Ciclo - DEA
+
+
+  Matrícula:          Nome:                                                                   CPF:
+  0000000-0           BELTRANO EXEMPLO DE SOUZA                                               111.111.111-11
+
+  Banco:                               Agência:                                                                         Conta:
+  BANCO EXEMPLO S.A.                   9999 - AGENCIA FICTICIA                                         99999-9
+
+
+  Descrição                                                                        Prazo     Qtd. / %         Remunerações (R$)                           Descontos (R$)
+
+  DEA - AUXILIO SAUDE - 4 CICLO                                                   1 /1                                2.400,00
+
+  DEA - AUXILIO SAUDE DEPENDENTE                                                  1 /1                                  600,00
+
+  DEV. DEA - AUXILIO SAUDE                                                        1 /1                                                                              250,00
+
+
+  Data Crédito:                          Total Bruto:                                 Total de Descontos:                           Valor Líquido:
+  15/12/2026                             R$ 3.000,00                                  R$ 250,00                                     R$ 2.750,00
+
+
+  DEA - AUXILIO SAUDE DEPENDENTE
+  Dependente: FULANINHO EXEMPLO DE SOUZA - CPF 222.222.222-22 - PLANO EXEMPLO SAUDE   R$ 600,00
+
+Emitido em 01/01/2026/ 00:00:00                         Via: eGesp - Por: BELTRANO EXEMPLO DE SOUZA                                                                                  1 de 2

@@ -98,3 +98,20 @@ select
      and conname in ('parcelas_cartao_final_check', 'parcelas_sms_hash_check'))                         as regras_parcelas,
   has_table_privilege('service_role', 'public.parcelas', 'select')                                       as funcao_le_parcela,
   has_table_privilege('service_role', 'public.parcelas', 'insert')                                       as funcao_grava_parcela;
+
+-- Extrato CSV (rode depois do 007_extrato.sql). Esperado: todas as colunas "true".
+select
+  (select count(*) = 1 from information_schema.columns where table_schema = 'public' and table_name = 'config'
+     and column_name = 'nome_pix')                                                                      as coluna_nome_pix,
+  (select count(*) = 1 from pg_constraint where conrelid = 'public.config'::regclass
+     and conname = 'config_nome_pix_check')                                                             as regra_nome_pix,
+  (select count(*) = 1 from information_schema.columns where table_schema = 'public' and table_name = 'lancamentos'
+     and column_name = 'extrato_chave')                                                                 as coluna_extrato_chave,
+  (select count(*) = 1 from pg_constraint where conrelid = 'public.lancamentos'::regclass
+     and conname = 'lancamentos_extrato_chave_check')                                                   as regra_extrato_chave,
+  (select count(*) = 1 from pg_indexes where schemaname = 'public' and tablename = 'lancamentos'
+     and indexname = 'lancamentos_extrato_chave_unico' and indexdef like 'CREATE UNIQUE%' and indexdef like '%user_id, extrato_chave%'
+     and indexdef like '%WHERE%')                                                                       as chave_unica_parcial,
+  (select pg_get_constraintdef(oid) like '%extrato_bradesco%' from pg_constraint
+     where conrelid = 'public.importacoes'::regclass and conname = 'importacoes_tipo_check')            as tipo_extrato_aceito,
+  not has_table_privilege('anon', 'public.lancamentos', 'select,insert,update,delete')                  as anon_sem_acesso;

@@ -133,24 +133,25 @@
       <!-- Importar -->
       <section id="aba-importar" class="aba" hidden>
         <div class="card">
-          <h2>Importar PDF</h2>
-          <p class="nota">O PDF é lido <strong>neste aparelho</strong>, pelo navegador. Nem o arquivo nem o texto dele são enviados a lugar nenhum: só os lançamentos que você confirmar vão para o banco.</p>
+          <h2>Importar PDF ou extrato</h2>
+          <p class="nota">O PDF ou o extrato CSV é lido <strong>neste aparelho</strong>, pelo navegador. Nem o arquivo nem o texto dele são enviados a lugar nenhum: só os lançamentos que você confirmar vão para o banco.</p>
           <form id="form-importar">
             <div class="linha">
-              <label>Arquivo <input type="file" name="arquivo" accept="application/pdf,.pdf" required></label>
+              <label>Arquivo <input type="file" name="arquivo" accept="application/pdf,.pdf,text/csv,.csv" required></label>
               <label>Tipo
                 <select name="tipo">
                   <option value="">Detectar pelo texto</option>
                   <option value="fatura_bradesco">Fatura Bradesco</option>
                   <option value="fatura_nubank">Fatura Nubank</option>
                   <option value="contracheque">Contracheque (TJRO)</option>
+                  <option value="extrato_bradesco">Extrato Bradesco (CSV)</option>
                 </select>
               </label>
             </div>
             <label id="campo-senha" hidden>Senha do PDF (usada só agora, não é salva)
               <input type="password" name="senha" maxlength="64" autocomplete="off">
             </label>
-            <button type="submit">Ler PDF</button>
+            <button type="submit">Ler arquivo</button>
           </form>
         </div>
         <div id="revisao"></div>
@@ -169,8 +170,11 @@
               <label>Meta de poupança por mês (R$) <input type="number" name="meta_poupanca" min="0" max="9999999" step="0.01"></label>
               <label>Gasto variável previsto por mês (R$) <input type="number" name="gasto_variavel_previsto" min="0" max="9999999" step="0.01"></label>
             </div>
+            <div class="linha">
+              <label>Meu nome como aparece nos Pix <input type="text" name="nome_pix" maxlength="60" autocomplete="off"></label>
+            </div>
             <button type="button" class="sec" id="usar-correntes">Usar a soma das contas-correntes em reais</button>
-            <p class="nota">Saldo inicial: soma das contas-correntes no dia em que o controle começa (sem reservas e investimentos). Gasto variável previsto: mercado, combustível, lazer etc., usado para projetar os meses futuros.</p>
+            <p class="nota">Saldo inicial: soma das contas-correntes no dia em que o controle começa (sem reservas e investimentos). Gasto variável previsto: mercado, combustível, lazer etc., usado para projetar os meses futuros. Nome nos Pix: como aparece no extrato depois de "Des:" ou "Rem:"; serve só para reconhecer Pix entre contas suas na importação do extrato (sem ele, nenhum Pix é tratado como transferência própria).</p>
             <button type="submit">Salvar</button>
           </form>
         </div>

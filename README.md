@@ -23,7 +23,7 @@ Compras no crédito contam no mês em que você compra (não quando a fatura che
 
 ### 1. Supabase (projeto separado do app de remédios)
 1. Em supabase.com, crie um **novo projeto** só para este app. Assim, um problema num app não expõe os dados do outro.
-2. **SQL Editor** → cole e rode `supabase/schema.sql` e depois `supabase/002_evolucao.sql` (importação de PDFs e contas em outra moeda; pode rodar de novo sem erro).
+2. **SQL Editor** → cole e rode `supabase/schema.sql` e depois `supabase/002_evolucao.sql` (importação de PDFs e contas em outra moeda; pode rodar de novo sem erro). Para importar extrato CSV, rode também `supabase/007_extrato.sql` (depois da 003, 005 e 006).
    Para lançar pelo WhatsApp, rode também `supabase/003_whatsapp.sql` (veja [Lançar pelo WhatsApp](#lançar-pelo-whatsapp)).
 3. Rode `supabase/verificar_seguranca.sql`. Todas as linhas devem mostrar `rls = true`, `rls_forcado = true`, `policies = 1`, `anon_pode_ler = false` e `trava_dono = true`.
 4. **Authentication → Sign In / Providers → Email:** desligue **"Allow new users to sign up"**.
@@ -72,9 +72,24 @@ Só a **página 1** é extraída (as páginas 2 e 3, com memória de cálculo e 
 - Conferências (±R$ 0,05): soma das remunerações = Total Bruto, soma dos descontos = Total de Descontos, bruto − descontos = líquido. Se não bater, não importa.
 - Classificação (ajustável em `REGRAS`, em `js/import/contracheque.js`): **pontual** (começa com DIF., DEV., ATUALIZAÇÃO MONETÁRIA, RESTITUIÇÃO, EXERCÍCIO ANTERIOR, ou contém 13, NATALINA, FÉRIAS, 1/3, ABONO), **consignado** (EMPRESTIMO/CONSIGNA com prazo n/m) e **todo mês** (o resto).
 - Líquido que se repete = líquido − remunerações pontuais + descontos pontuais + IR estimado das pontuais, onde IR = (pontuais tributáveis − previdência pontual) × alíquota do IRRF. A conta aparece na tela.
-- Na confirmação: a receita recorrente "Salário (líquido)" passa a valer o novo valor a partir do mês seguinte (a antiga termina no mês do contracheque); 13º/férias/abono viram receita pontual (líquido estimado); cada consignado vira uma receita recorrente "Fim de consignado" a partir do mês seguinte à última parcela, que representa o aumento do líquido. **Consignados nunca viram compromisso.** Plano de saúde e margem aparecem só como informação.
+- **Folhas extras** ("Diferenças de Férias e Abono Pecuniário - DEA", "Auxílio-Saúde - 4º Ciclo - DEA"...): o tipo vem da linha logo abaixo de "Referência". Elas não têm margem nem dependentes, e a leitura para no bloco "Data Crédito / Total Bruto / Total de Descontos / Valor Líquido": a memória de cálculo que vem depois (com nomes de dependentes e planos de saúde) não é lida, guardada nem mostrada. As mesmas conferências valem. A folha extra vira uma **receita pontual** no mês do crédito (sem "Data Crédito", o mês seguinte à competência, avisado na revisão e editável) e **nunca** altera a receita recorrente do salário.
+- Na confirmação (Folha Normal): a receita recorrente "Salário (líquido)" passa a valer o novo valor a partir do mês seguinte (a antiga termina no mês do contracheque); 13º/férias/abono viram receita pontual (líquido estimado); cada consignado vira uma receita recorrente "Fim de consignado" a partir do mês seguinte à última parcela, que representa o aumento do líquido. **Consignados nunca viram compromisso.** Plano de saúde e margem aparecem só como informação.
 
 PDF com senha: o app pede a senha num campo de senha, usa só para abrir o arquivo e esquece.
+
+### Extrato da conta-corrente Bradesco (CSV)
+
+Rode antes `supabase/007_extrato.sql` (e o bloco "Extrato CSV" do `verificar_seguranca.sql`: tudo `true`). No internet banking, exporte o extrato em CSV e escolha o arquivo na aba Importar (o `.csv` é reconhecido sozinho). O arquivo é lido **no navegador** (ISO-8859-1, quebras só CR) e nunca sai dele; só os lançamentos confirmados são gravados, mais o hash do texto em `importacoes`.
+
+- Lê o período e os "Últimos Lançamentos"; ignora "SALDO ANTERIOR", "Total", o rodapé e "Saldos Invest Fácil". A linha de complemento (`;Des: Fulano 03/11;;`, `;Nome da Loja;;`) pertence ao lançamento de cima.
+- Cada linha recebe uma classe (editável na revisão), e só **gasto** vem marcado, para nada contar em dobro:
+  - **pagamento de fatura** ("Gasto c Credito", "Provisao Gasto Cart Cred", Pix para "nu Pagamentos", boleto do "Banco Bradescard"): já está nos compromissos/parcelas;
+  - **transferência própria** ("Trans Sal p/c/c" e Pix de/para o seu nome, configurado em Preferências → "Meu nome como aparece nos Pix"; sem ele, nenhum Pix é tratado assim);
+  - **receita** (Pix recebido, devolução): só informação; **rendimento** ("Rent.inv.facil"): ignorado;
+  - **gasto** (Compra Visa, Pix/QR Code para terceiros, boletos de outros): vira lançamento com a descrição limpa ("Des: Fulano 03/11" → "Pix Fulano"), meio `pix` ou `debito` e categoria automática.
+- Linhas antes do início do controle aparecem desmarcadas. Gasto parecido já lançado (mesmo valor, até 2 dias) também vem desmarcado, com aviso.
+- **Duplicidade:** o mesmo lançamento aparece em exportações diferentes (o período de um mês e os "Últimos Lançamentos" do seguinte). Cada linha gravada guarda `extrato_chave` = `data|docto|valor` (índice único por usuário); as já gravadas aparecem como "já importado" e são conferidas de novo no servidor antes de inserir.
+- **Despesa fixa** (escola, plano de saúde, energia, financiamento): marque "mensal" na linha para criar um compromisso recorrente a partir do mês seguinte, em vez do lançamento.
 
 ## Segurança
 
@@ -223,6 +238,6 @@ node --test tests/*.test.mjs
 
 ## Próximas etapas
 - Resumo diário por e-mail/Telegram (Supabase Edge Function + agendamento)
-- Importação de extratos (CSV/OFX)
+- Importação de extratos OFX e de outros bancos
 - Revisão mensal automática e metas
 - Lançamento pelo WhatsApp por foto de comprovante / QR code da NFC-e

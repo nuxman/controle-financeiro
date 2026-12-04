@@ -1,0 +1,12 @@
+Extrato de: Ag: 0000 | Conta: 000000-0 | Entre 01/12/2026 e 31/12/2026
+Data;Histórico;Docto.;Crédito (R$);Débito (R$);Saldo (R$);
+30/11/26;SALDO ANTERIOR;;;;"16.050,24";
+03/12/26; Pix Recebido;1025366;"4.191,83";;"20.242,07";
+04/12/26; Provisao Gasto Cart Cred;1374995;;"-18.480,71";
+04/12/26; Pix qr Code Estatico;0721544;;"-3.562,92";
+;Des: nu Pagamentos S/a 04/12;;
+04/12/26; Compra Visa;0040000;;"-15,00";;
+;Mercado Exemplo;;
+10/12/26; Compra Visa;0040001;;"-42,50";"-1.844,06";
+;Farmacia Exemplo;;
+;Total;;"4.191,83";"-22.086,13";"-1.844,06"

@@ -1,7 +1,9 @@
 // Contracheque analítico do TJRO (eGesp), página 1. Função pura: linhas → objeto.
 // Lê SÓ: referência, tipo de folha, data de crédito, a tabela de rubricas, os totais e a margem.
-// Cabeçalho pessoal (nome, CPF, matrícula, PIS, banco, agência, conta) e tudo depois de
-// "Dependentes I.R." (memória de cálculo, com dependentes do plano de saúde) são descartados.
+// Cabeçalho pessoal (nome, CPF, matrícula, PIS, banco, agência, conta) e tudo depois do fim dos dados
+// são descartados. Fim dos dados: "Dependentes I.R." na Folha Normal; nas folhas extras (ex.: "... - DEA"),
+// sem margem nem dependentes, o bloco "Data Crédito / Total Bruto / ... / Valor Líquido". Depois dele vem
+// a memória de cálculo (com nomes de dependentes e planos de saúde), que nunca é lida.
 import { normal, valorBR, r2, soma, dataValida, mesPorExtenso, RE_VALOR } from './texto.js';
 import { addMeses, receitasMes } from '../calc.js';
 
@@ -45,17 +47,21 @@ function abaixo(linhas, rotulo) {
 
 export function lerContracheque(linhas, regras = REGRAS) {
   const erros = [];
-  // Para depois da linha de valores de "Dependentes I.R." e descarta o resto.
-  const iDep = linhas.findIndex((l) => /DEPENDENTES I\.?R/.test(normal(l.texto)));
-  if (iDep < 0) erros.push('Não encontrei o fim da página 1 ("Dependentes I.R.").');
-  else linhas = linhas.slice(0, iDep + 2);
-
-  const t = linhas.map((l) => normal(l.texto));
-  const ref = t.map((x) => x.match(/REFERENCIA\s+([A-Z]+)\s*\/\s*(\d{4})/)).find(Boolean);
+  const RE_REF = /REFERENCIA\s+([A-Z]+)\s*\/\s*(\d{4})/;
+  const iRef = linhas.findIndex((l) => RE_REF.test(normal(l.texto)));
+  const ref = iRef >= 0 ? normal(linhas[iRef].texto).match(RE_REF) : null;
   const mes = ref ? mesPorExtenso(ref[1]) : 0;
   const competencia = mes ? `${ref[2]}-${String(mes).padStart(2, '0')}` : null;
   if (!competencia) erros.push('Não encontrei a referência (mês/ano).');
-  const folha = (t.find((x) => /^FOLHA\b/.test(x)) || 'FOLHA NORMAL').slice(0, 40);
+  // Tipo de folha: a linha logo abaixo da referência ("Folha Normal", "Auxílio-Saúde - 4º Ciclo - DEA"...).
+  const folha = (linhas[iRef + 1] && iRef >= 0 ? linhas[iRef + 1].texto : 'Folha Normal').replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 60);
+  const ehNormal = /^FOLHA NORMAL/.test(normal(folha));
+
+  // Corta no fim dos dados (linha do rótulo + linha dos valores) e descarta o resto.
+  const fim = ehNormal ? /DEPENDENTES I\.?R/ : /VALOR LIQUIDO/;
+  const iFim = linhas.findIndex((l) => fim.test(normal(l.texto)));
+  if (iFim < 0) erros.push(ehNormal ? 'Não encontrei o fim da página 1 ("Dependentes I.R.").' : 'Não encontrei o fim dos dados ("Valor Líquido").');
+  else linhas = linhas.slice(0, iFim + 2);
 
   const dc = abaixo(linhas, /^DATA CREDITO/);
   const m = dc && dc.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
@@ -104,7 +110,7 @@ export function lerContracheque(linhas, regras = REGRAS) {
   for (const r of rubricas) if (!(r.valor > 0 && r.valor < 1000000)) erros.push(`Valor fora da faixa: ${r.descricao}`);
   if (totais.bruto != null && !(totais.bruto > 0 && totais.bruto < 10000000)) erros.push('Total bruto fora da faixa.');
 
-  return { tipo: 'contracheque', competencia, folha, credito, rubricas, totais, margem, conferencia: conf, erros };
+  return { tipo: 'contracheque', competencia, folha, normal: ehNormal, credito, rubricas, totais, margem, conferencia: conf, erros };
 }
 
 // ---------------- Análise: o que se repete, IR estimado, consignados, plano de saúde ----------------
@@ -127,7 +133,9 @@ export function analisar(cc, regras = REGRAS) {
     return { descricao: r.descricao, valor: r.valor, n: r.prazo.n, m: r.prazo.m, faltam, ultimoMes: addMeses(cc.competencia, faltam) };
   });
 
-  const mesCredito = cc.credito ? cc.credito.slice(0, 7) : cc.competencia;
+  // Sem "Data Crédito": a folha normal fica na competência; a extra cai no mês seguinte (estimado, editável na revisão).
+  const creditoEstimado = !cc.credito && !cc.normal;
+  const mesCredito = cc.credito ? cc.credito.slice(0, 7) : cc.normal ? cc.competencia : addMeses(cc.competencia, 1);
   const trib = (r) => !regras.isentaIR.test(normal(r.descricao));
   const extras = remPont.filter((r) => regras.extra.some((re) => re.test(normal(r.descricao))))
     .map((r) => ({ descricao: r.descricao, valor: r.valor, liquidoEstimado: r2(trib(r) ? r.valor * (1 - aliquota) : r.valor), mes: mesCredito }));
@@ -138,7 +146,7 @@ export function analisar(cc, regras = REGRAS) {
   plano.liquido = r2(plano.mensalidade + plano.coparticipacao - plano.auxilio);
 
   return {
-    normal: /^FOLHA NORMAL/.test(cc.folha), mesCredito,
+    normal: cc.normal, mesCredito, creditoEstimado,
     somaRemPont, somaDesPont, baseIR, aliquota, irEstimado, liquidoRecorrente,
     formula: `${cc.totais.liquido.toFixed(2)} − ${somaRemPont.toFixed(2)} + ${somaDesPont.toFixed(2)} + ${irEstimado.toFixed(2)} = ${liquidoRecorrente.toFixed(2)}`,
     formulaIR: `(${soma(remPontTrib, (r) => r.valor).toFixed(2)} − ${soma(prevPont, (r) => r.valor).toFixed(2)}) × ${(aliquota * 100).toLocaleString('pt-BR')}% = ${irEstimado.toFixed(2)}`,
@@ -170,7 +178,7 @@ export function planoContracheque(cc, a, d) {
     // Mais de um salário ativo: propõe encerrar os outros (senão a renda soma em dobro).
     for (const [i, o] of outros.entries()) itens.push({ id: 'outroSalario' + i, marcado: true, atual: o, encerrar: { id: o.id, campos: { fim: cc.competencia + '-01' } } });
   } else {
-    const n = { descricao: `${cc.folha.slice(0, 40)} ${cc.competencia.slice(5)}/${cc.competencia.slice(0, 4)}`.slice(0, 80), valor: cc.totais.liquido, recorrente: false, mes: a.mesCredito + '-01' };
+    const n = { descricao: `${cc.folha.slice(0, 66)} ${cc.competencia.slice(5)}/${cc.competencia.slice(0, 4)}`.slice(0, 80), valor: cc.totais.liquido, recorrente: false, mes: a.mesCredito + '-01' };
     if (!jaTem(n)) itens.push({ id: 'folha', marcado: true, criar: n });
   }
   if (a.normal) for (const [i, e] of a.extras.entries()) {

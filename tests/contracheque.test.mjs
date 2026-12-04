@@ -87,3 +87,45 @@ test('13º e férias viram receita pontual com IR estimado', () => {
   assert.deepEqual(a.extras.map((e) => [e.descricao, e.liquidoEstimado, e.mes]), [['GRATIFICAÇÃO NATALINA', 725, '2026-11']]);
   assert.equal(a.liquidoRecorrente, 9588.88); // o 13º sai do recorrente com o IR dele
 });
+
+// ---------------- Folhas extras (DEA): fim dos dados no bloco de totais ----------------
+const dea = (n) => readFileSync(new URL(`./fixtures/contracheque-dea-${n}-ficticio.txt`, import.meta.url), 'utf8');
+
+test('folha DEA de férias: lê sem "Dependentes I.R." e ignora a memória de cálculo', () => {
+  const c = lerContracheque(linhasDeTexto(dea('ferias')));
+  assert.deepEqual(c.erros, []);
+  assert.equal(c.folha, 'Diferenças de Férias e Abono Pecuniário - DEA');
+  assert.equal(c.normal, false);
+  assert.equal(c.credito, null);
+  assert.deepEqual(c.totais, { bruto: 1100, descontos: 0, liquido: 1100 });
+  assert.deepEqual(c.rubricas.map((r) => [r.descricao, r.lado, r.valor]), [['DEA - ABONO PECUNIARIO', 'remuneracao', 1000], ['DEA. - ATUALIZAÇÃO MONETÁRIA - ISENTA IRRF', 'remuneracao', 100]]);
+  const j = JSON.stringify(c);
+  for (const s of ['BELTRANO', 'CICLANA', '111.111.111-11', '99999-9', '777,77', '9.999,99', 'PLANO SAUDE']) assert.ok(!j.includes(s), s);
+  // Sem Data Crédito: receita pontual no mês seguinte à competência (estimado); nunca mexe no salário.
+  const a = analisar(c);
+  assert.equal(a.creditoEstimado, true);
+  const salario = { id: 'r1', descricao: DESC_SALARIO, valor: 9000, recorrente: true, inicio: '2026-01-01', fim: null };
+  const p = planoContracheque(c, a, { receitas: [salario] });
+  assert.deepEqual(p, [{ id: 'folha', marcado: true, criar: { descricao: 'Diferenças de Férias e Abono Pecuniário - DEA 11/2026', valor: 1100, recorrente: false, mes: '2026-12-01' } }]);
+});
+
+test('folha DEA do auxílio-saúde: com Data Crédito, desconto e memória depois dos totais', () => {
+  const c = lerContracheque(linhasDeTexto(dea('auxilio')));
+  assert.deepEqual(c.erros, []);
+  assert.equal(c.folha, 'Auxílio-Saúde - 4º Ciclo - DEA');
+  assert.equal(c.credito, '2026-12-15');
+  assert.deepEqual(c.totais, { bruto: 3000, descontos: 250, liquido: 2750 });
+  assert.equal(c.rubricas.find((r) => /^DEV/.test(r.descricao)).lado, 'desconto');
+  for (const s of ['FULANINHO', '222.222.222-22', 'PLANO EXEMPLO']) assert.ok(!JSON.stringify(c).includes(s), s);
+  const a = analisar(c);
+  assert.equal(a.creditoEstimado, false);
+  assert.deepEqual(planoContracheque(c, a, { receitas: [] }).map((i) => [i.id, i.criar.valor, i.criar.mes, i.criar.recorrente]), [['folha', 2750, '2026-12-01', false]]);
+});
+
+test('folha DEA: conferência quebrada vira erro', () => {
+  const r = lerContracheque(linhasDeTexto(dea('auxilio').replace('R$ 3.000,00', 'R$ 3.100,00')));
+  assert.equal(r.conferencia.ok, false);
+  assert.ok(r.erros.some((e) => /não batem/.test(e)));
+  const semFim = lerContracheque(linhasDeTexto(dea('ferias').replace('Valor Líquido:', 'Outro:')));
+  assert.ok(semFim.erros.some((e) => /Valor Líquido/.test(e)));
+});

@@ -1,0 +1,28 @@
+                                                        Demonstrativo de Pagamento
+                                                            Referência Novembro/2026
+                                                  Diferenças de Férias e Abono Pecuniário - DEA
+
+
+  Matrícula:          Nome:                                                                   CPF:
+  0000000-0           BELTRANO EXEMPLO DE SOUZA                                               111.111.111-11
+
+  Banco:                               Agência:                                                                         Conta:
+  BANCO EXEMPLO S.A.                   9999 - AGENCIA FICTICIA                                         99999-9
+
+
+  Descrição                                                                        Prazo     Qtd. / %         Remunerações (R$)                           Descontos (R$)
+
+  DEA - ABONO PECUNIARIO                                                          1 /1       6.0                      1.000,00
+
+  DEA. - ATUALIZAÇÃO MONETÁRIA - ISENTA IRRF                                      1 /1       4.0                        100,00
+
+
+  Data Crédito:                          Total Bruto:                                 Total de Descontos:                           Valor Líquido:
+                                         R$ 1.100,00                                  R$ 0,00                                       R$ 1.100,00
+
+
+  DEA - ABONO PECUNIARIO
+  Prazo:1/1 - Valor: 1.000,00 - Base: 9.999,99 (memória de cálculo)
+  DEPENDENTE: CICLANA EXEMPLO DE SOUZA     PLANO SAUDE EXEMPLO     R$ 777,77
+
+Emitido em 01/01/2026/ 00:00:00                         Via: eGesp - Por: BELTRANO EXEMPLO DE SOUZA                                                                                  1 de 2

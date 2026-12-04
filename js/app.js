@@ -1,10 +1,11 @@
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 import { criarCliente, validarConfig } from './supa.js';
 import * as c from './calc.js';
-import { lerPdf } from './import/pdf.js';
+import { lerPdf, MAX_BYTES } from './import/pdf.js';
 import { textoDe, sha256, detectarTipo } from './import/texto.js';
 import { lerFaturaBradesco, lerFaturaNubank, planoFatura } from './import/faturas.js';
 import { lerContracheque, analisar, planoContracheque, rendaAntesDepois } from './import/contracheque.js';
+import { decodificar, lerExtratoBradesco, planoExtrato, registrosExtrato, totaisPorClasse, podeMarcar, CLASSES } from './import/extrato.js';
 import * as g from './import/gravar.js';
 import { VERSAO, DATA_VERSAO } from './versao.js';
 
@@ -379,6 +380,7 @@ function preencherConfig() {
   f.gasto_variavel_previsto.value = dados.config?.gasto_variavel_previsto ?? 0;
   f.saldo_inicial.value = dados.config?.saldo_inicial ?? 0;
   f.mes_inicio.value = dados.config?.mes_inicio ? String(dados.config.mes_inicio).slice(0, 7) : c.mesDe(c.hojeISO());
+  f.nome_pix.value = dados.config?.nome_pix ?? '';
 }
 $('#usar-correntes').addEventListener('click', () => {
   const correntes = dados.contas.filter((x) => x.tipo === 'corrente' && (x.moeda || 'BRL') === 'BRL');
@@ -388,8 +390,14 @@ $('#usar-correntes').addEventListener('click', () => {
 $('#form-config').addEventListener('submit', async (ev) => {
   ev.preventDefault();
   const f = ev.target;
+  const campos = { meta_poupanca: Number(f.meta_poupanca.value) || 0, gasto_variavel_previsto: Number(f.gasto_variavel_previsto.value) || 0, saldo_inicial: Number(f.saldo_inicial.value) || 0, mes_inicio: f.mes_inicio.value + '-01', updated_at: new Date().toISOString() };
+  const nomePix = f.nome_pix.value.replace(/\s+/g, ' ').trim().slice(0, 60);
+  // nome_pix só existe depois da 007: sem ela, não manda a coluna (o resto das preferências continua salvando).
+  const temColuna = !!dados.config && 'nome_pix' in dados.config;
+  if (nomePix && dados.config && !temColuna) { aviso('Rode supabase/007_extrato.sql no SQL Editor para guardar o nome do Pix.', 'atencao'); return; }
+  if (temColuna || nomePix) campos.nome_pix = nomePix.length >= 3 ? nomePix : null;
   await seguro(async () => {
-    await db.salvarConfig({ meta_poupanca: Number(f.meta_poupanca.value) || 0, gasto_variavel_previsto: Number(f.gasto_variavel_previsto.value) || 0, saldo_inicial: Number(f.saldo_inicial.value) || 0, mes_inicio: f.mes_inicio.value + '-01', updated_at: new Date().toISOString() });
+    await db.salvarConfig(campos);
     await carregar(); aviso('Preferências salvas.');
   });
 });
@@ -435,7 +443,7 @@ async function revogarSms(d) {
 // O PDF é lido aqui, no navegador. Só as linhas confirmadas vão para o Supabase.
 let semMigracao = false;
 const fi = $('#form-importar');
-const NOMES_TIPO = { fatura_bradesco: 'Fatura Bradesco', fatura_nubank: 'Fatura Nubank', contracheque: 'Contracheque' };
+const NOMES_TIPO = { fatura_bradesco: 'Fatura Bradesco', fatura_nubank: 'Fatura Nubank', contracheque: 'Contracheque', extrato_bradesco: 'Extrato Bradesco (CSV)' };
 const dataBR = (iso) => iso.split('-').reverse().join('/');
 const LEITORES = {};
 
@@ -449,33 +457,41 @@ fi.addEventListener('submit', async (ev) => {
   const senha = fi.senha.value;
   fi.senha.value = ''; // a senha só vive nesta chamada
   btn.disabled = true;
-  $('#revisao').replaceChildren(h('p', { class: 'nota' }, 'Lendo o PDF…'));
+  $('#revisao').replaceChildren(h('p', { class: 'nota' }, 'Lendo o arquivo…'));
   try {
     if (semMigracao) throw new Error('Rode supabase/002_evolucao.sql no SQL Editor antes de importar.');
-    let tipo = fi.tipo.value;
-    // Contracheque: só a página 1. As páginas 2 e 3 (memória de cálculo, com dependentes) nem são extraídas.
-    const paginas = await lerPdf(arquivo, senha, (pag1) => {
-      tipo = tipo || detectarTipo(textoDe(pag1));
-      return tipo === 'contracheque' ? 1 : 20;
-    });
-    $('#campo-senha').hidden = true;
+    let tipo = fi.tipo.value, conteudo, texto;
+    if (tipo === 'extrato_bradesco' || /\.csv$/i.test(arquivo.name)) {
+      // CSV: lido aqui como bytes (ISO-8859-1, quebras só CR) e nunca sai do navegador.
+      if (arquivo.size > MAX_BYTES) throw new Error('Arquivo grande demais (máx. 10 MB).');
+      tipo = 'extrato_bradesco';
+      conteudo = texto = decodificar(new Uint8Array(await arquivo.arrayBuffer()));
+    } else {
+      // Contracheque: só a página 1. As páginas 2 e 3 (memória de cálculo, com dependentes) nem são extraídas.
+      const paginas = await lerPdf(arquivo, senha, (pag1) => {
+        tipo = tipo || detectarTipo(textoDe(pag1));
+        return tipo === 'contracheque' ? 1 : 20;
+      });
+      $('#campo-senha').hidden = true;
+      conteudo = paginas.flat();
+      texto = textoDe(conteudo);
+    }
     if (!tipo || !LEITORES[tipo]) throw new Error('Não reconheci o tipo do documento. Escolha o tipo e tente de novo.');
-    const linhas = paginas.flat();
-    const hash = await sha256(tipo + '\n' + textoDe(linhas));
+    const hash = await sha256(tipo + '\n' + texto);
     if (dados.importacoes.some((i) => i.hash === hash)) throw new Error('Este arquivo já foi importado.');
-    LEITORES[tipo](linhas, hash);
+    LEITORES[tipo](conteudo, hash);
   } catch (e) {
     if (e.message === 'SENHA' || e.message === 'SENHA_ERRADA') {
       $('#campo-senha').hidden = false; fi.senha.focus();
-      $('#revisao').replaceChildren(h('p', { class: 'nota atencao' }, e.message === 'SENHA' ? 'Este PDF tem senha. Digite a senha e clique em Ler PDF.' : 'Senha incorreta.'));
-    } else $('#revisao').replaceChildren(h('div', { class: 'card' }, h('p', { class: 'ruim' }, e.message || 'Erro ao ler o PDF.')));
+      $('#revisao').replaceChildren(h('p', { class: 'nota atencao' }, e.message === 'SENHA' ? 'Este PDF tem senha. Digite a senha e clique em Ler arquivo.' : 'Senha incorreta.'));
+    } else $('#revisao').replaceChildren(h('div', { class: 'card' }, h('p', { class: 'ruim' }, e.message || 'Erro ao ler o arquivo.')));
   } finally { btn.disabled = false; }
 });
 
 function caixaErros(erros, extra) {
   return h('div', { class: 'card' }, h('h2', {}, 'Não dá para importar'),
     h('ul', { class: 'fatos ruim' }, erros.map((e) => h('li', {}, e))), extra,
-    h('p', { class: 'nota' }, 'Nada foi gravado. Se o PDF estiver certo, o layout pode ter mudado e o leitor precisa de ajuste.'));
+    h('p', { class: 'nota' }, 'Nada foi gravado. Se o arquivo estiver certo, o layout pode ter mudado e o leitor precisa de ajuste.'));
 }
 
 function concluido(msg) {
@@ -607,8 +623,15 @@ function revisarContracheque(cc, hash) {
   mostrarRenda();
   const caixas = itens.map((i) => {
     const cb = h('input', { type: 'checkbox', checked: true });
+    const txt = h('span', {}, rotulo(i));
     cb.addEventListener('change', () => { i.marcado = cb.checked; mostrarRenda(); });
-    return h('label', { class: 'check' }, cb, rotulo(i));
+    const caixa = h('label', { class: 'check' }, cb, txt);
+    if (i.id !== 'folha') return caixa;
+    // Folha extra: receita pontual no mês do crédito, que dá para mudar antes de gravar.
+    const mes = h('input', { type: 'month', value: c.mesDe(i.criar.mes), required: true, 'aria-label': 'Mês do crédito' });
+    mes.addEventListener('change', () => { if (/^\d{4}-\d{2}$/.test(mes.value)) { i.criar.mes = mes.value + '-01'; txt.textContent = rotulo(i); } });
+    return h('div', {}, caixa, h('label', {}, (a.creditoEstimado ? 'Data Crédito vazia: usei o mês seguinte à competência. ' : '') + 'Mês do crédito ', mes),
+      h('p', { class: 'nota' }, 'Folha extra: não altera a receita recorrente do salário.'));
   });
 
   const info = h('ul', { class: 'fatos' },
@@ -631,6 +654,73 @@ function revisarContracheque(cc, hash) {
 }
 
 const gravarContracheque = (cc, itens, hash) => gravar(() => g.gravarContracheque(db, cc, itens, hash));
+
+// ---------------- Extrato Bradesco (CSV) ----------------
+const NOME_CLASSE = { gasto: 'Gasto', pagamento_fatura: 'Pagamento de fatura', transferencia_propria: 'Transferência própria', receita: 'Receita', rendimento: 'Rendimento' };
+const NOTA_CLASSE = { pagamento_fatura: 'já está nos compromissos/parcelas', transferencia_propria: 'entre contas suas: não é gasto', receita: 'só informação (receitas ficam em Receitas)', rendimento: 'ignorado' };
+const NOTA_STATUS = { antes: 'antes do início do controle', ja_importado: 'já importado', repetido: 'repetido neste arquivo' };
+LEITORES.extrato_bradesco = (texto, hash) => revisarExtrato(lerExtratoBradesco(texto), hash);
+
+function revisarExtrato(ex, hash) {
+  if (ex.erros.length) { $('#revisao').replaceChildren(caixaErros(ex.erros)); return; }
+  if (dados.config && !('nome_pix' in dados.config)) { $('#revisao').replaceChildren(caixaErros(['Rode supabase/007_extrato.sql no SQL Editor antes de importar extratos.'])); return; }
+  const p = planoExtrato(ex, dados);
+  const totais = h('ul', { class: 'fatos' });
+  const mostrarTotais = () => {
+    const t = totaisPorClasse(p.linhas);
+    const lanc = p.linhas.filter((l) => l.marcado && !l.compromisso && podeMarcar(l));
+    const comps = p.linhas.filter((l) => l.compromisso && podeMarcar(l)).length;
+    totais.replaceChildren(
+      h('li', {}, `Extrato de ${dataBR(ex.periodo.de)} a ${dataBR(ex.periodo.ate)} · ${p.linhas.length} lançamento(s)` + (p.inicio > '0000-00' ? ` · controle começa em ${c.nomeMes(p.inicio)}` : '')),
+      h('li', {}, CLASSES.map((k) => `${NOME_CLASSE[k]} ${c.brl(t[k])}`).join(' · ')),
+      h('li', {}, `Serão gravados ${lanc.length} gasto(s), total ${c.brl(-lanc.reduce((s, l) => s + l.valor, 0))}` + (comps ? ` e ${comps} compromisso(s) mensal(is)` : '') + '.'));
+  };
+  const linhas = p.linhas.map((l) => {
+    const pode = podeMarcar(l);
+    const cb = h('input', { type: 'checkbox', checked: l.marcado, disabled: !pode, 'aria-label': 'Gravar como gasto' });
+    const nota = h('small', {});
+    const mostrarNota = () => {
+      nota.textContent = [NOTA_STATUS[l.status], NOTA_CLASSE[l.classe],
+        l.duplicata ? `parecido com ${dataBR(l.duplicata.data)} ${l.duplicata.descricao || l.duplicata.categoria} ${c.brl(l.duplicata.valor)}, já lançado` : null,
+        l.compromisso ? 'vira compromisso mensal a partir do mês seguinte' : null].filter(Boolean).join(' · ');
+    };
+    const classe = h('select', { 'aria-label': 'Classe' }, CLASSES.map((k) => h('option', { value: k, selected: k === l.classe }, NOME_CLASSE[k])));
+    const cat = h('select', { 'aria-label': 'Categoria' }, c.CATEGORIAS.map((k) => h('option', { value: k, selected: k === l.categoria }, k)));
+    const comp = h('input', { type: 'checkbox', disabled: !pode, 'aria-label': 'Transformar em compromisso mensal' });
+    cb.addEventListener('change', () => { l.marcado = cb.checked; mostrarTotais(); });
+    classe.addEventListener('change', () => { l.classe = classe.value; l.marcado = cb.checked = pode && l.classe === 'gasto' && !l.compromisso; mostrarNota(); mostrarTotais(); });
+    cat.addEventListener('change', () => { l.categoria = cat.value; });
+    comp.addEventListener('change', () => {
+      l.compromisso = comp.checked;
+      if (comp.checked) l.marcado = cb.checked = false;
+      cb.disabled = comp.checked || !pode;
+      mostrarNota(); mostrarTotais();
+    });
+    mostrarNota();
+    return h('tr', { class: l.duplicata || l.status !== 'ok' ? 'dup' : null },
+      h('td', {}, cb),
+      h('td', {}, dataBR(l.data).slice(0, 5)),
+      h('td', {}, l.descricao, h('small', {}, l.historico), nota),
+      h('td', { class: 'd' + (l.valor > 0 ? ' ok' : '') }, c.brl(l.valor)),
+      h('td', {}, classe),
+      h('td', {}, l.valor < 0 ? cat : '—'),
+      h('td', {}, l.valor < 0 ? h('label', { class: 'check' }, comp, 'mensal') : '—'));
+  });
+  mostrarTotais();
+  const btn = h('button', { type: 'button' }, 'Gravar');
+  btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    const r = registrosExtrato(p, dados.compromissos);
+    if (await gravar(() => g.gravarExtrato(db, ex, r, hash))) concluido(`Extrato importado: ${r.lancamentos.length} gasto(s)` + (r.compromissos.length ? ` e ${r.compromissos.length} compromisso(s) mensal(is).` : '.'));
+    else btn.disabled = false;
+  });
+  $('#revisao').replaceChildren(h('div', { class: 'card revisao' }, h('h2', {}, 'Revisar antes de gravar'), totais,
+    h('p', { class: 'nota' }, 'Só "Gasto" vem marcado: pagamento de fatura, transferência entre contas suas, receita e rendimento contariam em dobro. "Mensal": em vez de lançar, cria um compromisso recorrente a partir do mês seguinte (escola, plano de saúde, energia, financiamento).'),
+    h('div', { class: 'tabela' }, h('table', {},
+      h('thead', {}, h('tr', {}, ['Gravar', 'Data', 'Descrição', 'Valor', 'Classe', 'Categoria', 'Compromisso'].map((t, i) => h('th', { class: i === 3 ? 'd' : null }, t)))),
+      h('tbody', {}, linhas))),
+    btn));
+}
 
 // ---------------- Início ----------------
 // ---------------- Versão ----------------
