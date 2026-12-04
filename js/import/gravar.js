@@ -22,13 +22,17 @@ export function gravarContracheque(db, cc, itens, hash) {
   const marcados = itens.filter((i) => i.marcado);
   return gravarImportacao(db, { hash, tipo: 'contracheque', competencia: cc.competencia + '-01', total: cc.totais.liquido,
     total_bruto: cc.totais.bruto, total_descontos: cc.totais.descontos, liquido: cc.totais.liquido }, async (id) => {
-    const novas = marcados.filter((i) => i.criar).map((i) => ({ ...i.criar, importacao_id: id }));
+    const novas = marcados.filter((i) => i.criar && !i.tabela).map((i) => ({ ...i.criar, importacao_id: id }));
     if (novas.some((n) => !(n.valor > 0 && n.valor < 10000000))) throw new Error('Valor inválido.');
     if (novas.length) await db.inserir('receitas', novas);
   }, async () => {
+    // Descontos em folha (consignados) não têm importacao_id: desfazer a importação não os apaga.
     for (const i of marcados) {
-      if (i.encerrar) await db.atualizar('receitas', i.encerrar.id, i.encerrar.campos);
-      if (i.atualizar) await db.atualizar('receitas', i.atualizar.id, i.atualizar.campos);
+      const tabela = i.tabela || 'receitas';
+      if (i.criar && i.tabela) await db.inserir(tabela, i.criar);
+      if (i.encerrar) await db.atualizar(tabela, i.encerrar.id, i.encerrar.campos);
+      if (i.atualizar) await db.atualizar(tabela, i.atualizar.id, i.atualizar.campos);
+      if (i.apagar) await db.apagar(tabela, i.apagar.id);
     }
   });
 }

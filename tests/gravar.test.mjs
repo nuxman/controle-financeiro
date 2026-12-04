@@ -77,3 +77,16 @@ test('salário: reconhece pelo início "salário", sem maiúsculas/acentos; vár
   p[1].marcado = false;
   assert.equal(rendaAntesDepois(rec, p, '2026-12').depois, 19188.88);
 });
+
+test('importação cria o desconto em folha e a seguinte só atualiza; nenhum gasto, parcela ou compromisso', async () => {
+  const db = dbFalso();
+  db.t.descontos_folha = [];
+  await gravarContracheque(db, cc, planoContracheque(cc, a, { receitas: db.t.receitas, descontos_folha: db.t.descontos_folha }), HASH);
+  assert.deepEqual(db.t.descontos_folha.map((x) => [x.parcela_atual, x.total_parcelas, x.mes_referencia]), [[25, 48, '2026-11-01'], [27, 48, '2026-11-01']]);
+  assert.ok(db.t.receitas.every((r) => !/consignado/i.test(r.descricao)));
+  // Mês seguinte (fictício): mesmo empréstimo, parcela seguinte.
+  const dez = { ...cc, competencia: '2026-12', rubricas: cc.rubricas.map((r) => (r.classe === 'consignado' ? { ...r, prazo: { n: r.prazo.n + 1, m: r.prazo.m } } : r)) };
+  await gravarContracheque(db, dez, planoContracheque(dez, analisar(dez), { receitas: db.t.receitas, descontos_folha: db.t.descontos_folha }), 'c'.repeat(64));
+  assert.deepEqual(db.t.descontos_folha.map((x) => [x.parcela_atual, x.mes_referencia]), [[26, '2026-12-01'], [28, '2026-12-01']]);
+  assert.deepEqual(Object.keys(db.t).sort(), ['descontos_folha', 'importacoes', 'receitas']);
+});

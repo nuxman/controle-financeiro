@@ -5,7 +5,7 @@
 // sem margem nem dependentes, o bloco "Data Crédito / Total Bruto / ... / Valor Líquido". Depois dele vem
 // a memória de cálculo (com nomes de dependentes e planos de saúde), que nunca é lida.
 import { normal, valorBR, r2, soma, dataValida, mesPorExtenso, RE_VALOR } from './texto.js';
-import { addMeses, receitasMes } from '../calc.js';
+import { addMeses, receitasMes, aumentoDescontos } from '../calc.js';
 
 export const TOLERANCIA = 0.05;
 
@@ -156,8 +156,8 @@ export function analisar(cc, regras = REGRAS) {
 
 // ---------------- Plano de gravação (cada item é confirmado na tela) ----------------
 export const DESC_SALARIO = 'Salário (líquido)';
-const brl2 = (v) => v.toFixed(2).replace('.', ',').replace(/\B(?=(\d{3})+(?!\d))/g, '.');
-export const descFimConsignado = (c) => `Fim de consignado R$ ${brl2(c.valor)} (${c.ultimoMes.slice(5)}/${c.ultimoMes.slice(0, 4)})`;
+// Receitas "Fim de consignado" criadas pelas versões até a 1.10: a projeção agora usa a tabela descontos_folha.
+export const ehFimConsignadoAntigo = (r) => /^FIM DE CONSIGNADO/.test(normal(r.descricao || '').trim());
 
 // Salário = receita recorrente cuja descrição começa com "salário" (sem diferenciar maiúsculas/acentos),
 // ainda ativa em `mes` ou depois.
@@ -185,19 +185,35 @@ export function planoContracheque(cc, a, d) {
     const n = { descricao: e.descricao.slice(0, 80), valor: e.liquidoEstimado, recorrente: false, mes: e.mes + '-01' };
     if (e.liquidoEstimado > 0 && !jaTem(n)) itens.push({ id: 'extra' + i, marcado: true, criar: n });
   }
-  for (const [i, c] of a.consignados.entries()) {
-    const descricao = descFimConsignado(c);
-    const ja = receitas.some((r) => r.descricao === descricao);
-    if (!ja && c.faltam >= 0) itens.push({ id: 'consig' + i, marcado: true, criar: { descricao, valor: c.valor, recorrente: true, inicio: addMeses(c.ultimoMes, 1) + '-01', fim: null } });
+  // Consignados → descontos_folha (nunca receita, gasto, parcela ou compromisso). Casa por descrição + valor + total.
+  // d.descontos_folha null = a 009 não rodou: nada é proposto (a revisão avisa).
+  const descontos = d.descontos_folha;
+  if (descontos) for (const [i, c] of a.consignados.entries()) {
+    const descricao = c.descricao.slice(0, 60);
+    const mes_referencia = cc.competencia + '-01';
+    const atual = descontos.find((x) => x.descricao === descricao && Number(x.valor_parcela) === c.valor && Number(x.total_parcelas) === c.m);
+    const base = { id: 'consig' + i, tabela: 'descontos_folha', marcado: true, consignado: c };
+    if (!atual) itens.push({ ...base, criar: { descricao, valor_parcela: c.valor, parcela_atual: c.n, total_parcelas: c.m, mes_referencia } });
+    // Contracheque mais antigo que o já gravado não faz o progresso voltar.
+    else if (String(atual.mes_referencia).slice(0, 7) <= cc.competencia && (Number(atual.parcela_atual) !== c.n || String(atual.mes_referencia).slice(0, 10) !== mes_referencia))
+      itens.push({ ...base, atual, atualizar: { id: atual.id, campos: { parcela_atual: c.n, mes_referencia } } });
   }
+  // Não apaga sozinho: sugere (desmarcado) remover as receitas antigas, senão o aumento conta em dobro.
+  if (descontos) for (const [i, r] of receitas.filter(ehFimConsignadoAntigo).entries()) itens.push({ id: 'fimAntigo' + i, marcado: false, atual: r, apagar: { id: r.id } });
   return itens;
 }
 
 // Renda total de `mes` antes e depois de gravar os itens marcados (para enxergar soma em dobro).
-export function rendaAntesDepois(receitas, itens, mes) {
+// Inclui o aumento dos descontos em folha que terminam até `mes` (o mesmo que a projeção soma).
+export function rendaAntesDepois(receitas, itens, mes, descontos = []) {
   const marcados = itens.filter((i) => i.marcado);
-  const muda = new Map();
-  for (const i of marcados) for (const x of [i.encerrar, i.atualizar]) if (x) muda.set(x.id, { ...muda.get(x.id), ...x.campos });
-  const depois = receitas.map((r) => (muda.has(r.id) ? { ...r, ...muda.get(r.id) } : r)).concat(marcados.filter((i) => i.criar).map((i) => i.criar));
-  return { mes, antes: receitasMes(receitas, mes), depois: receitasMes(depois, mes) };
+  const doTipo = (tabela) => marcados.filter((i) => (i.tabela || 'receitas') === tabela);
+  const aplicar = (linhas, its) => {
+    const muda = new Map(), fora = new Set(its.filter((i) => i.apagar).map((i) => i.apagar.id));
+    for (const i of its) for (const x of [i.encerrar, i.atualizar]) if (x) muda.set(x.id, { ...muda.get(x.id), ...x.campos });
+    return linhas.filter((r) => !fora.has(r.id)).map((r) => (muda.has(r.id) ? { ...r, ...muda.get(r.id) } : r)).concat(its.filter((i) => i.criar).map((i) => i.criar));
+  };
+  const total = (rs, ds) => Math.round((receitasMes(rs, mes) + aumentoDescontos(ds, mes)) * 100) / 100;
+  descontos = descontos || [];
+  return { mes, antes: total(receitas, descontos), depois: total(aplicar(receitas, doTipo('receitas')), aplicar(descontos, doTipo('descontos_folha'))) };
 }

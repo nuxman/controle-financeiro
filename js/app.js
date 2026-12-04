@@ -4,7 +4,7 @@ import * as c from './calc.js';
 import { lerPdf, MAX_BYTES } from './import/pdf.js';
 import { textoDe, sha256, detectarTipo } from './import/texto.js';
 import { lerFaturaBradesco, lerFaturaNubank, planoFatura } from './import/faturas.js';
-import { lerContracheque, analisar, planoContracheque, rendaAntesDepois } from './import/contracheque.js';
+import { lerContracheque, analisar, planoContracheque, rendaAntesDepois, ehFimConsignadoAntigo } from './import/contracheque.js';
 import { decodificar, lerExtratoBradesco, planoExtrato, registrosExtrato, totaisPorClasse, podeMarcar, CLASSES, contaBradesco } from './import/extrato.js';
 import { planoMensagens } from './import/mensagens.js';
 import * as g from './import/gravar.js';
@@ -87,13 +87,14 @@ $$('.abas button').forEach((b) => b.addEventListener('click', () => {
 async function carregar() {
   $('#erro-config').hidden = true;
   const ok = await seguro(async () => {
-    const [contas, receitas, compromissos, parcelas, lancamentos, config, limites, importacoes, dispositivos] = await Promise.all([
+    const [contas, receitas, compromissos, parcelas, lancamentos, config, limites, importacoes, dispositivos, descontos_folha] = await Promise.all([
       db.listar('contas'), db.listar('receitas'), db.listar('compromissos'), db.listar('parcelas'),
       db.listar('lancamentos', 'data.desc'), db.listar('config', 'user_id.asc'), db.listar('limites', 'categoria.asc'),
       db.listar('importacoes').catch(() => null), // null = 002_evolucao.sql ainda não rodou
       db.listar('sms_dispositivos', 'created_at.desc').catch(() => null), // null = 005_sms_cartao.sql ainda não rodou
+      db.listar('descontos_folha').catch(() => null), // null = 009_descontos_folha.sql ainda não rodou
     ]);
-    dados = { contas, receitas, compromissos, parcelas, lancamentos, config: config[0] || null, limites, importacoes: importacoes || [], dispositivos };
+    dados = { contas, receitas, compromissos, parcelas, lancamentos, config: config[0] || null, limites, importacoes: importacoes || [], dispositivos, descontos_folha };
     semMigracao = importacoes === null;
     renderTudo();
     return true;
@@ -316,6 +317,11 @@ const CADASTROS = [
   { tabela: 'parcelas', titulo: 'Parcelas em andamento', ajuda: 'Informe o mês da próxima parcela e quantas ainda faltam. O total de parcelas da compra (opcional) mostra o progresso, como "3/6".',
     campos: [['descricao', 'Descrição', 'text'], ['categoria', 'Categoria', c.CATEGORIAS], ['cartao', 'Cartão', 'text'], ['pessoa', 'Pessoa', 'pessoa'], ['valor_parcela', 'Valor da parcela (R$)', 'money'], ['primeiro_mes', 'Próxima parcela em', 'month'], ['quantidade', 'Faltam', 'int'], ['total_parcelas', 'Total de parcelas', 'int?']],
     linha: (x) => linhaParcela(x), editar: true, quadros: (itens, item) => quadrosParcelas(itens, item) },
+  { tabela: 'descontos_folha', titulo: 'Descontos em folha', ajuda: 'Empréstimos consignados, descontados direto no contracheque. Informe a parcela descontada em um mês (ex.: 26 de 48 em dez/26). Depois de amortizar, corrija parcela, total e valor pelo que o banco mostrar. Taxa e saldo são opcionais (usados no simulador).',
+    aviso: 'Já descontado no salário líquido: não conta como gasto. Na projeção, o salário sobe no mês seguinte à última parcela.',
+    campos: [['descricao', 'Descrição', 'text'], ['valor_parcela', 'Valor da parcela (R$)', 'money'], ['parcela_atual', 'Parcela nº', 'prazo'], ['total_parcelas', 'De (total)', 'prazo'], ['mes_referencia', 'Descontada em', 'month'],
+      ['taxa_mensal', 'Taxa mensal (%, opcional)', 'taxa'], ['saldo_devedor', 'Saldo devedor (R$, opcional)', 'money?'], ['saldo_em', 'Saldo em (data)', 'date']],
+    linha: (x) => linhaDesconto(x), editar: true, simular: true, ajustar: normalizarDesconto, lista: (itens, item) => listaDescontos(itens, item) },
   { tabela: 'limites', titulo: 'Referência de gasto por categoria', ajuda: 'Opcional. Usado só para mostrar quanto da referência você já usou.',
     campos: [['categoria', 'Categoria', c.CATEGORIAS], ['limite_mensal', 'Valor mensal (R$)', 'money']],
     linha: (x) => [x.categoria, c.brl(x.limite_mensal)] },
@@ -329,6 +335,9 @@ function campo([nome, rotulo, tipo]) {
   else if (tipo === 'money?') input = h('input', { type: 'number', name: nome, step: '0.01', min: '-9999999', max: '99999999', inputmode: 'decimal' });
   else if (tipo === 'qtd') input = h('input', { type: 'number', name: nome, step: 'any', min: '0', max: '99999999', inputmode: 'decimal' });
   else if (tipo === 'int') input = h('input', { type: 'number', name: nome, step: '1', min: '1', max: '48', required: true });
+  else if (tipo === 'prazo') input = h('input', { type: 'number', name: nome, step: '1', min: '1', max: '480', required: true });
+  else if (tipo === 'taxa') input = h('input', { type: 'number', name: nome, step: '0.0001', min: '0.0001', max: '19.9999', inputmode: 'decimal' });
+  else if (tipo === 'date') input = h('input', { type: 'date', name: nome });
   else if (tipo === 'int?') input = h('input', { type: 'number', name: nome, step: '1', min: '1', max: '48' });
   else if (tipo === 'pessoa') input = h('input', { type: 'text', name: nome, maxlength: '30', list: 'pessoas', autocomplete: 'off' });
   else if (tipo === 'month') input = h('input', { type: 'month', name: nome });
@@ -349,8 +358,9 @@ function renderCadastros() {
         const el = form.elements[nome];
         if (tipo === 'bool') linha[nome] = el.checked;
         else if (tipo === 'month') linha[nome] = mesParaData(el.value);
-        else if (tipo === 'money' || tipo === 'int') linha[nome] = Number(el.value);
-        else if (tipo === 'money?' || tipo === 'qtd' || tipo === 'int?') linha[nome] = el.value === '' ? null : Number(el.value);
+        else if (tipo === 'money' || tipo === 'int' || tipo === 'prazo') linha[nome] = Number(el.value);
+        else if (tipo === 'money?' || tipo === 'qtd' || tipo === 'int?' || tipo === 'taxa') linha[nome] = el.value === '' ? null : Number(el.value);
+        else if (tipo === 'date') linha[nome] = el.value || null;
         else if (tipo === 'pessoa') linha[nome] = el.value.replace(/\s+/g, ' ').trim().slice(0, 30) || null;
         else linha[nome] = el.value.trim() || null;
       }
@@ -368,8 +378,10 @@ function renderCadastros() {
       await seguro(async () => { await (id ? db.atualizar(cfg.tabela, id, linha) : db.inserir(cfg.tabela, linha)); await carregar(); aviso('Salvo.'); });
     });
     const itens = dados[cfg.tabela] || [];
+    if (cfg.tabela === 'descontos_folha' && dados.descontos_folha === null)
+      return h('div', { class: 'card' }, h('h2', {}, cfg.titulo), h('p', { class: 'alerta' }, 'Rode supabase/009_descontos_folha.sql no SQL Editor para cadastrar os descontos em folha.'));
     return h('div', { class: 'card' },
-      h('h2', {}, cfg.titulo), h('p', { class: 'nota' }, cfg.ajuda),
+      h('h2', {}, cfg.titulo), h('p', { class: 'nota' }, cfg.ajuda), cfg.aviso ? h('p', { class: 'alerta' }, cfg.aviso) : null,
       cfg.tabela === 'contas' && itens.some((x) => x.moeda && x.moeda !== 'BRL') ? h('button', { type: 'button', class: 'sec', onclick: atualizarCotacoes }, 'Atualizar cotação (dólar e bitcoin)') : null,
       cfg.quadros && itens.length ? cfg.quadros(itens, (x) => itemCadastro(cfg, form, x))
         : h('ul', { class: 'lista' }, !itens.length ? h('li', { class: 'nota' }, 'Nada cadastrado.')
@@ -383,7 +395,81 @@ function itemCadastro(cfg, form, x) {
   const acoes = [h('button', { type: 'button', class: 'mini', 'aria-label': 'Apagar', onclick: () => apagar(cfg.tabela, x.id) }, '✕')];
   if (cfg.tabela === 'contas') acoes.unshift(h('button', { type: 'button', class: 'mini', onclick: () => editarSaldo(x) }, 'saldo'));
   if (cfg.tabela === 'contas' || cfg.editar) acoes.unshift(h('button', { type: 'button', class: 'mini', onclick: () => editarItem(form, x, cfg) }, 'editar'));
-  return h('li', {}, h('span', { class: 'desc' }, txt), h('strong', {}, val), ...acoes);
+  if (!cfg.simular) return h('li', {}, h('span', { class: 'desc' }, txt), h('strong', {}, val), ...acoes);
+  const sim = h('div', { class: 'simulador', hidden: true });
+  acoes.unshift(h('button', { type: 'button', class: 'mini', onclick: () => { sim.hidden = !sim.hidden; if (!sim.hidden && !sim.childNodes.length) sim.append(...simuladorDesconto(x)); } }, 'simular pagamento extra'));
+  return h('li', { class: 'com-simulador' }, h('span', { class: 'desc' }, txt), h('strong', {}, val), ...acoes, sim);
+}
+
+// "Empréstimo X · parcela 26/48 em dez/26 · faltam 23 (R$ …) · termina out/28 · salário sobe em nov/28"
+function linhaDesconto(x) {
+  const mes = mesAtual(), g = c.progressoDesconto(x, mes);
+  if (!g) return [`${x.descricao} · terminado em ${c.nomeMes(c.fimDesconto(x))} (o salário já subiu)`, c.brl(x.valor_parcela)];
+  return [`${x.descricao} · parcela ${g.numero}/${g.total} em ${c.nomeMes(mes)} · faltam ${g.faltam} (${c.brl(g.restante)}) · termina ${c.nomeMes(g.ultimoMes)} · salário sobe em ${c.nomeMes(g.sobeEm)}`, c.brl(x.valor_parcela)];
+}
+
+function listaDescontos(itens, item) {
+  const mes = mesAtual();
+  const ativos = itens.filter((x) => c.progressoDesconto(x, mes));
+  const out = itens.map(item);
+  out.push(linhaTotal(`Total descontado em ${c.nomeMes(mes)}`, c.brl(c.soma2(ativos.map((x) => x.valor_parcela)))),
+    linhaTotal('Total que falta descontar', c.brl(c.soma2(ativos.map((x) => c.progressoDesconto(x, mes).restante)))));
+  const antigas = dados.receitas.filter(ehFimConsignadoAntigo);
+  if (antigas.length) out.push(h('li', { class: 'alerta' }, `Há ${antigas.length} receita(s) antiga(s) "Fim de consignado" em Receitas. A projeção agora usa esta lista: remova-as para o aumento não contar em dobro.`));
+  return out;
+}
+
+function normalizarDesconto(x) {
+  x.descricao = (x.descricao || '').slice(0, 60);
+  if (!x.descricao) return 'Informe a descrição.';
+  if (!(Number.isInteger(x.parcela_atual) && Number.isInteger(x.total_parcelas) && x.parcela_atual >= 1 && x.total_parcelas <= 480)) return 'Parcela e total entre 1 e 480.';
+  if (x.parcela_atual > x.total_parcelas) return 'A parcela não pode ser maior que o total.';
+  if (!x.mes_referencia) return 'Informe o mês em que essa parcela foi descontada.';
+  if (x.taxa_mensal != null && !(x.taxa_mensal > 0 && x.taxa_mensal < 20)) return 'Taxa mensal entre 0 e 20%.';
+  if (x.saldo_devedor != null && !(x.saldo_devedor > 0)) return 'Saldo devedor deve ser maior que zero.';
+}
+
+// Simulador de pagamento extra. Simular não grava nada; "Salvar taxa/saldo" grava só esses três campos.
+function simuladorDesconto(x) {
+  const num = (attrs) => h('input', { type: 'number', inputmode: 'decimal', ...attrs });
+  const extra = num({ step: '0.01', min: '0.01', 'aria-label': 'Valor extra' });
+  const modo = h('select', { 'aria-label': 'O que reduzir' }, h('option', { value: 'prazo' }, 'Reduzir prazo'), h('option', { value: 'parcela' }, 'Reduzir parcela'));
+  const taxa = num({ step: '0.0001', min: '0.0001', max: '19.9999', value: x.taxa_mensal ?? '' });
+  const saldo = num({ step: '0.01', min: '0.01', value: x.saldo_devedor ?? '' });
+  const saldoEm = h('input', { type: 'date', value: x.saldo_em ? String(x.saldo_em).slice(0, 10) : '' });
+  const cdb = num({ step: '0.01', min: '0', max: '20' });
+  const res = h('ul', { class: 'fatos' });
+  const mes = mesAtual();
+  const simular = () => {
+    const r = c.simularAmortizacao(x, { extra: Number(extra.value), modo: modo.value, taxa: Number(taxa.value), saldo: Number(saldo.value), saldoEm: saldoEm.value, cdb: Number(cdb.value) }, mes);
+    const li = (...t) => h('li', {}, ...t);
+    const linhas = [];
+    if (r.taxa != null) linhas.push(li(`Taxa ${r.origemTaxa === 'calculada' ? 'calculada pelo saldo (tabela Price)' : 'informada'}: ${(r.taxa * 100).toLocaleString('pt-BR', { maximumFractionDigits: 4 })}% a.m. · depois do desconto de ${c.nomeMes(mes)} restam ${r.n} parcelas.`),
+      li(`Quitação total hoje: ${c.brl(r.quitar.valor)} · economia de juros ${c.brl(r.quitar.economia)} · salário sobe ${c.brl(x.valor_parcela)} em ${c.nomeMes(c.addMeses(mes, 1))}.`));
+    if (r.erro) linhas.push(h('li', { class: 'alerta' }, r.erro));
+    else if (r.modo === 'quitar') linhas.push(li(`O valor passa do saldo devedor: basta ${c.brl(r.quitar.valor)} para quitar (sobram ${c.brl(r.sobra)}). Economia ${c.brl(r.economia)}; o salário sobe ${c.brl(r.aumento)} em ${c.nomeMes(r.sobeEm)}.`));
+    else if (r.modo === 'prazo') linhas.push(li(`Reduzir prazo: mesma parcela (${c.brl(x.valor_parcela)}), ${r.novoN} parcelas em vez de ${r.n} (total ${r.novoTotal}) · ${r.evitadas} a menos · termina ${c.nomeMes(r.terminaEm)} em vez de ${c.nomeMes(r.ultimoMesOriginal)}.`),
+      li(`Juros economizados: ${r.evitadas} × ${c.brl(x.valor_parcela)} − ${c.brl(r.extra)} = ${c.brl(r.economia)} · na projeção, o salário sobe em ${c.nomeMes(r.sobeEm)}.`));
+    else linhas.push(li(`Reduzir parcela: mesmo prazo (termina ${c.nomeMes(r.terminaEm)}), nova parcela ${c.brl(r.novaParcela)} · a renda mensal sobe ${c.brl(r.aumentoJa)} já em ${c.nomeMes(r.aumentoJaEm)} e o resto (${c.brl(r.novaParcela)}) em ${c.nomeMes(r.sobeEm)}.`),
+      li(`Juros economizados: ${c.brl(r.economia)}.`));
+    if (!r.erro && r.comparacao) {
+      const k = r.comparacao;
+      linhas.push(li(`Comparação (só informação): ${c.brl(r.extra)} a ${(k.taxa * 100).toLocaleString('pt-BR')}% a.m. por ${k.meses} meses renderia ${c.brl(k.rendimento)} · juros economizados ${c.brl(k.juros)} · diferença (juros − rendimento) ${c.brl(k.diferenca)}. Não considera imposto sobre o rendimento.`));
+    }
+    res.replaceChildren(...linhas);
+  };
+  const salvar = async () => {
+    const campos = { taxa_mensal: taxa.value === '' ? null : Number(taxa.value), saldo_devedor: saldo.value === '' ? null : Number(saldo.value), saldo_em: saldoEm.value || null };
+    if (campos.taxa_mensal != null && !(campos.taxa_mensal > 0 && campos.taxa_mensal < 20)) { aviso('Taxa mensal entre 0 e 20%.', 'atencao'); return; }
+    if (campos.saldo_devedor != null && !(campos.saldo_devedor > 0)) { aviso('Saldo devedor deve ser maior que zero.', 'atencao'); return; }
+    await seguro(async () => { await db.atualizar('descontos_folha', x.id, campos); await carregar(); aviso('Taxa/saldo salvos.'); });
+  };
+  return [h('div', { class: 'linha' },
+    h('label', {}, 'Valor extra (R$)', extra), h('label', {}, 'Reduzir', modo),
+    h('label', {}, 'Taxa mensal (%)', taxa), h('label', {}, 'ou saldo devedor (R$)', saldo), h('label', {}, 'Saldo em', saldoEm),
+    h('label', {}, 'Comparar com aplicação a (% a.m.)', cdb)),
+  h('button', { type: 'button', onclick: simular }, 'Simular'), ' ', h('button', { type: 'button', class: 'sec', onclick: salvar }, 'Salvar taxa/saldo'),
+  h('p', { class: 'nota' }, 'Simular não grava nada. O app informa, não recomenda.'), res];
 }
 const linhaTotal = (txt, val, cls = 'total') => h('li', { class: cls }, h('span', { class: 'desc' }, txt), val == null ? null : h('strong', {}, val));
 const mesAtual = () => c.mesDe(c.hojeEfetivo(dados));
@@ -744,17 +830,19 @@ function revisarContracheque(cc, hash) {
     if (i.id.startsWith('outroSalario')) return `Encerrar outro salário cadastrado "${i.atual.descricao}" de ${c.brl(Number(i.atual.valor))} em ${c.nomeMes(cc.competencia)} (senão a renda soma em dobro)`;
     if (i.id === 'folha') return `Receita pontual "${i.criar.descricao}": ${c.brl(i.criar.valor)} em ${c.nomeMes(c.mesDe(i.criar.mes))}`;
     if (i.id.startsWith('extra')) return `Receita pontual "${i.criar.descricao}": ${c.brl(i.criar.valor)} (líquido estimado) em ${c.nomeMes(c.mesDe(i.criar.mes))}`;
-    return `Receita recorrente "${i.criar.descricao}": +${c.brl(i.criar.valor)} a partir de ${c.nomeMes(c.mesDe(i.criar.inicio))} (o desconto deixa de existir)`;
+    if (i.id.startsWith('fimAntigo')) return `Remover a receita antiga "${i.atual.descricao}" de ${c.brl(Number(i.atual.valor))} (a projeção agora usa os descontos em folha; mantida, o aumento conta em dobro)`;
+    const k = i.consignado;
+    return `Desconto em folha "${k.descricao.slice(0, 60)}" ${c.brl(k.valor)}: ${i.criar ? 'cadastrar' : `atualizar (era ${i.atual.parcela_atual}/${i.atual.total_parcelas} em ${c.nomeMes(c.mesDe(i.atual.mes_referencia))})`} parcela ${k.n}/${k.m} em ${c.nomeMes(cc.competencia)} · salário sobe em ${c.nomeMes(c.addMeses(k.ultimoMes, 1))}. Não vira gasto.`;
   };
   const renda = h('p', { class: 'formula' });
   const mostrarRenda = () => {
-    const r = rendaAntesDepois(dados.receitas, itens, c.addMeses(cc.competencia, 1));
+    const r = rendaAntesDepois(dados.receitas, itens, c.addMeses(cc.competencia, 1), dados.descontos_folha);
     renda.textContent = `Renda total de ${c.nomeMes(r.mes)}: antes ${c.brl(r.antes)} → depois ${c.brl(r.depois)}`;
     renda.className = 'formula' + (r.depois > r.antes * 1.3 && r.antes > 0 ? ' alerta' : '');
   };
   mostrarRenda();
   const caixas = itens.map((i) => {
-    const cb = h('input', { type: 'checkbox', checked: true });
+    const cb = h('input', { type: 'checkbox', checked: i.marcado });
     const txt = h('span', {}, rotulo(i));
     cb.addEventListener('change', () => { i.marcado = cb.checked; mostrarRenda(); });
     const caixa = h('label', { class: 'check' }, cb, txt);
@@ -770,7 +858,8 @@ function revisarContracheque(cc, hash) {
     h('li', {}, `Líquido deste mês: ${c.brl(t.liquido)}.`),
     a.normal ? h('li', {}, 'Líquido que se repete = líquido − remunerações pontuais + descontos pontuais + IR estimado das pontuais:',
       h('div', { class: 'formula' }, a.formula), h('div', { class: 'formula' }, `IR estimado = (pontuais tributáveis − previdência pontual) × alíquota = ${a.formulaIR}`)) : null,
-    a.consignados.length ? h('li', {}, 'Consignados (só informação, não viram compromisso): ',
+    a.consignados.length && dados.descontos_folha === null ? h('li', { class: 'alerta' }, 'Rode supabase/009_descontos_folha.sql para guardar os consignados em "Descontos em folha".') : null,
+    a.consignados.length ? h('li', {}, 'Consignados (já descontados no líquido: nunca viram gasto ou compromisso): ',
       a.consignados.map((x) => h('small', {}, `${x.descricao} ${c.brl(x.valor)} · parcela ${x.n}/${x.m} · última em ${c.nomeMes(x.ultimoMes)}`))) : null,
     a.plano.mensalidade || a.plano.coparticipacao ? h('li', {}, `Plano de saúde: mensalidade ${c.brl(a.plano.mensalidade)} + coparticipação ${c.brl(a.plano.coparticipacao)} − auxílio-saúde ${c.brl(a.plano.auxilio)} = custo líquido ${c.brl(a.plano.liquido)}.`) : null,
     cc.margem.base != null ? h('li', { class: 'nota' }, `Margem consignável (informativo): base ${c.brl(cc.margem.base)}, empréstimos ${c.brl(cc.margem.emprestimos)}, disponível ${c.brl(cc.margem.disponivel)}.`) : null);

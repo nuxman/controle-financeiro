@@ -10,7 +10,7 @@ join pg_namespace n on n.oid = c.relnamespace
 where n.nspname = 'public' and c.relkind = 'r'
 order by 1;
 -- Esperado em TODAS as linhas: rls = true, rls_forcado = true, policies = 1 (0 nas whatsapp_*, veja abaixo), anon_pode_ler = false, trava_dono = true.
--- Tabelas esperadas: compromissos, config, contas, importacoes, lancamentos, limites, parcelas, receitas (+ whatsapp_mensagens e whatsapp_vinculos depois do 003, sms_dispositivos depois do 005).
+-- Tabelas esperadas: compromissos, config, contas, importacoes, lancamentos, limites, parcelas, receitas (+ whatsapp_mensagens e whatsapp_vinculos depois do 003, sms_dispositivos depois do 005, descontos_folha depois do 009).
 
 -- A migração 002 foi aplicada? (deve listar 4 linhas)
 select table_name, column_name from information_schema.columns
@@ -137,3 +137,20 @@ select
   not has_table_privilege('anon', 'public.lancamentos', 'select,insert,update,delete')
     and not has_table_privilege('anon', 'public.parcelas', 'select,insert,update,delete')
     and not has_table_privilege('anon', 'public.compromissos', 'select,insert,update,delete')            as anon_sem_acesso;
+
+-- Descontos em folha (rode depois do 009_descontos_folha.sql). Esperado: todas as colunas "true".
+-- descontos_folha também aparece na 1ª consulta, com policies = 1 e trava_dono = true.
+select
+  (select count(*) = 11 from information_schema.columns where table_schema = 'public' and table_name = 'descontos_folha'
+     and column_name in ('id', 'user_id', 'created_at', 'descricao', 'valor_parcela', 'parcela_atual', 'total_parcelas',
+                         'mes_referencia', 'taxa_mensal', 'saldo_devedor', 'saldo_em'))                  as colunas,
+  (select relrowsecurity and relforcerowsecurity from pg_class where oid = 'public.descontos_folha'::regclass) as rls_forcado,
+  (select count(*) = 1 from pg_policies where schemaname = 'public' and tablename = 'descontos_folha')  as uma_policy,
+  exists (select 1 from pg_trigger where tgrelid = 'public.descontos_folha'::regclass and tgname = 'trava_dono') as trava_dono,
+  (select count(*) from pg_constraint where conrelid = 'public.descontos_folha'::regclass and contype = 'c' and conname <> 'descontos_folha_atual_ate_total') = 7 as regras_por_coluna,
+  exists (select 1 from pg_constraint where conrelid = 'public.descontos_folha'::regclass
+     and conname = 'descontos_folha_atual_ate_total')                                                    as atual_ate_total,
+  (has_table_privilege('authenticated', 'public.descontos_folha', 'select') and has_table_privilege('authenticated', 'public.descontos_folha', 'insert')
+     and has_table_privilege('authenticated', 'public.descontos_folha', 'update') and has_table_privilege('authenticated', 'public.descontos_folha', 'delete')) as app_acesso,
+  not has_table_privilege('anon', 'public.descontos_folha', 'select,insert,update,delete')              as anon_sem_acesso,
+  not has_table_privilege('service_role', 'public.descontos_folha', 'select,insert,update,delete')      as service_role_sem_acesso;

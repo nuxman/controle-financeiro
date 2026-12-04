@@ -100,7 +100,7 @@ export function projecao(d, hoje = hojeISO(), mesesFuturos = 12, extras = []) {
   const linhas = [];
   for (let i = 0; i < total; i++) {
     const mes = addMeses(primeiro, i);
-    const renda = receitasMes(d.receitas, mes);
+    const renda = r2(receitasMes(d.receitas, mes) + aumentoDescontos(d.descontos_folha, mes));
     const fixos = compromissosMes(d.compromissos, mes);
     const parc = parcelasMes(todas, mes);
     const variavel = mes <= atual ? gastosMes(d.lancamentos, mes) : previsto;
@@ -168,7 +168,7 @@ export function indicadores(d, hoje = hojeISO()) {
   // parcelas e o gasto variável previsto (13º, bônus, faturas antigas e o gasto já feito no mês distorceriam).
   const MESES_MEDIA = [1, 2, 3].map((k) => addMeses(mes, k));
   const media = (f) => r2(soma(MESES_MEDIA, f) / MESES_MEDIA.length);
-  const renda = media((m) => receitasMes(d.receitas.filter((r) => r.recorrente), m));
+  const renda = media((m) => receitasMes(d.receitas.filter((r) => r.recorrente), m) + aumentoDescontos(d.descontos_folha, m));
   const fixos = media((m) => compromissosMes(d.compromissos.filter((x) => x.recorrente), m));
   const parc = media((m) => parcelasMes(d.parcelas, m));
   const previsto = num(d.config?.gasto_variavel_previsto);
@@ -301,4 +301,80 @@ export function totaisParcelas(parcelas, mes) {
     if (g.ultimoMes <= limite) { const m = addMeses(g.ultimoMes, 1); alivio[m] = r2((alivio[m] || 0) + num(p.valor_parcela)); }
   }
   return { geral, porCartao, porPessoa, alivio: Object.entries(alivio).sort().map(([m, valor]) => ({ mes: m, valor })) };
+}
+
+// ---------------- Descontos em folha (consignados) ----------------
+// O salário é cadastrado pelo LÍQUIDO (já sem o consignado): o desconto NUNCA é gasto, parcela ou compromisso.
+// O único efeito na projeção é a renda subir valor_parcela a partir do mês seguinte à última parcela.
+// mes_referencia = mês em que parcela_atual foi descontada. Para o mês M: número da parcela de M, quantas faltam
+// contando a de M, o valor que falta, o mês da última e o mês em que o salário sobe. null se já terminou.
+export function progressoDesconto(x, mes) {
+  const ref = mesDe(x.mes_referencia), atual = num(x.parcela_atual), total = num(x.total_parcelas);
+  const ultimoMes = addMeses(ref, total - atual);
+  if (mes > ultimoMes) return null;
+  const numero = atual + difMeses(ref, mes);
+  const faltam = total - numero + 1;
+  return { numero, total, faltam, restante: r2(num(x.valor_parcela) * faltam), ultimoMes, sobeEm: addMeses(ultimoMes, 1) };
+}
+export const fimDesconto = (x) => addMeses(mesDe(x.mes_referencia), num(x.total_parcelas) - num(x.parcela_atual));
+export const aumentoDescontos = (descontos, mes) => r2(soma((descontos || []).filter((x) => mes > fimDesconto(x)), (x) => num(x.valor_parcela)));
+
+// ---------------- Tabela Price ----------------
+// i = taxa mensal em fração (0,01 = 1% a.m.).
+export const parcelaPrice = (pv, i, n) => (i ? (pv * i) / (1 - (1 + i) ** -n) : pv / n);
+export const saldoPrice = (p, i, n) => (i ? (p * (1 - (1 + i) ** -n)) / i : p * n);
+// Parcelas (inteiras, a última pode ser menor na vida real) para pagar pv com parcela p. null se p não cobre os juros.
+export function prazoPrice(pv, p, i) {
+  if (pv <= 0) return 0;
+  if (!i) return Math.ceil(pv / p - 1e-9);
+  if (pv * i >= p) return null;
+  return Math.ceil(-Math.log(1 - (pv * i) / p) / Math.log(1 + i) - 1e-9);
+}
+// Taxa que leva n parcelas de p ao saldo pv (bisseção: saldoPrice cai quando a taxa sobe). null se não há juros
+// positivos (pv ≥ p·n) ou se a taxa passaria de 20% a.m.
+export function taxaPrice(pv, p, n) {
+  if (!(pv > 0 && p > 0 && n >= 1) || pv >= p * n) return null;
+  let lo = 0, hi = 0.2;
+  if (saldoPrice(p, hi, n) > pv) return null;
+  for (let k = 0; k < 100; k++) { const m = (lo + hi) / 2; if (saldoPrice(p, m, n) > pv) lo = m; else hi = m; }
+  return (lo + hi) / 2;
+}
+
+// Simulador de pagamento extra X num desconto em folha, no mês `mes`. Só calcula, nunca grava.
+// "Agora" = depois do desconto de `mes`: restam n = faltam − 1 parcelas e o saldo para quitar é o valor presente delas.
+// op = { extra, modo: 'prazo' | 'parcela', taxa (% a.m.), saldo, saldoEm (AAAA-MM-DD; o saldo já sem a parcela daquele mês), cdb (% a.m.) }
+export function simularAmortizacao(x, op, mes) {
+  const g = progressoDesconto(x, mes);
+  if (!g) return { erro: 'Este desconto já terminou.' };
+  const valor = num(x.valor_parcela), n = g.faltam - 1;
+  if (n < 1) return { erro: 'Só falta a parcela deste mês: não há o que amortizar.' };
+  let i, origemTaxa;
+  if (num(op.taxa) > 0) { i = num(op.taxa) / 100; origemTaxa = 'informada'; }
+  else if (num(op.saldo) > 0) {
+    const mesSaldo = op.saldoEm ? mesDe(op.saldoEm) : mes;
+    const nSaldo = num(x.total_parcelas) - (num(x.parcela_atual) + difMeses(mesDe(x.mes_referencia), mesSaldo));
+    i = nSaldo >= 1 ? taxaPrice(num(op.saldo), valor, nSaldo) : null;
+    if (i == null) return { erro: 'Não consegui descobrir a taxa com esse saldo: confira o saldo, a data e as parcelas.' };
+    origemTaxa = 'calculada';
+  } else return { erro: 'Para simular, informe a taxa mensal ou o saldo devedor (com a data), como aparecem no banco.' };
+
+  const saldoHoje = r2(saldoPrice(valor, i, n));
+  const quitar = { valor: saldoHoje, economia: r2(n * valor - saldoHoje) };
+  const extra = r2(num(op.extra));
+  const base = { taxa: i, origemTaxa, n, saldoHoje, quitar, extra, ultimoMesOriginal: g.ultimoMes };
+  if (!(extra > 0)) return { ...base, erro: 'Informe o valor extra.' };
+  let r;
+  if (extra >= saldoHoje) r = { modo: 'quitar', quita: true, sobra: r2(extra - saldoHoje), economia: quitar.economia, terminaEm: mes, sobeEm: addMeses(mes, 1), aumento: valor };
+  else if (op.modo === 'parcela') {
+    const novaParcela = r2(parcelaPrice(saldoHoje - extra, i, n));
+    r = { modo: 'parcela', novaParcela, aumentoJa: r2(valor - novaParcela), aumentoJaEm: addMeses(mes, 1), terminaEm: g.ultimoMes, sobeEm: g.sobeEm, economia: r2(n * (valor - novaParcela) - extra) };
+  } else {
+    const novoN = prazoPrice(saldoHoje - extra, valor, i);
+    const evitadas = n - novoN, terminaEm = addMeses(mes, novoN);
+    r = { modo: 'prazo', novoN, evitadas, novoTotal: num(x.total_parcelas) - evitadas, terminaEm, sobeEm: addMeses(terminaEm, 1), economia: r2(evitadas * valor - extra) };
+  }
+  // Informativo: quanto X renderia no mesmo período (n meses) à taxa informada. O app não recomenda nada.
+  const c = num(op.cdb) / 100;
+  const comparacao = c > 0 ? (() => { const rendimento = r2(extra * ((1 + c) ** n - 1)); return { taxa: c, meses: n, rendimento, juros: r.economia, diferenca: r2(r.economia - rendimento) }; })() : null;
+  return { ...base, ...r, comparacao };
 }

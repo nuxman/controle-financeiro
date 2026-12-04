@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { linhasDeTexto, textoDe, detectarTipo } from '../js/import/texto.js';
-import { lerContracheque, analisar, classificar, planoContracheque, DESC_SALARIO } from '../js/import/contracheque.js';
+import { lerContracheque, analisar, classificar, planoContracheque, rendaAntesDepois, DESC_SALARIO } from '../js/import/contracheque.js';
 
 const txt = readFileSync(new URL('./fixtures/contracheque-tjro-ficticio.txt', import.meta.url), 'utf8');
 const linhas = linhasDeTexto(txt);
@@ -64,17 +64,44 @@ test('análise: líquido recorrente, IR estimado, consignados e plano', () => {
   assert.deepEqual(a.extras, []);
 });
 
-test('plano: salário a partir do mês seguinte e fim dos consignados (nunca compromisso)', () => {
+test('plano: salário a partir do mês seguinte; consignados viram descontos_folha (nunca receita/compromisso)', () => {
   const a = analisar(cc);
-  const d = { receitas: [{ id: 'r1', descricao: DESC_SALARIO, valor: 9000, recorrente: true, inicio: '2026-01-01', fim: null }] };
+  const d = { receitas: [{ id: 'r1', descricao: DESC_SALARIO, valor: 9000, recorrente: true, inicio: '2026-01-01', fim: null }], descontos_folha: [] };
   const p = planoContracheque(cc, a, d);
   assert.deepEqual(p[0].encerrar, { id: 'r1', campos: { fim: '2026-11-01' } });
   assert.deepEqual(p[0].criar, { descricao: DESC_SALARIO, valor: 9588.88, recorrente: true, inicio: '2026-12-01', fim: null });
-  assert.deepEqual(p.slice(1).map((i) => [i.criar.valor, i.criar.inicio]), [[500, '2028-11-01'], [800, '2028-09-01']]);
-  assert.ok(p.every((i) => !('compromisso' in i)));
-  // Reimportar outro mês não duplica a receita de fim de consignado.
-  const p2 = planoContracheque(cc, a, { receitas: p.slice(1).map((i) => i.criar) });
-  assert.equal(p2.length, 1);
+  const consig = p.slice(1);
+  assert.ok(consig.every((i) => i.tabela === 'descontos_folha'));
+  assert.deepEqual(consig.map((i) => [i.criar.valor_parcela, i.criar.parcela_atual, i.criar.total_parcelas, i.criar.mes_referencia]), [[500, 25, 48, '2026-11-01'], [800, 27, 48, '2026-11-01']]);
+  assert.ok(p.every((i) => !('compromisso' in i) && !/consignado/i.test(i.criar?.descricao || '')));
+  // Renda de dez/2026 não muda com os descontos (eles só somam depois da última parcela).
+  assert.equal(rendaAntesDepois(d.receitas, p, '2026-12', d.descontos_folha).depois, 9588.88);
+  assert.equal(rendaAntesDepois(d.receitas, p, '2028-11', d.descontos_folha).depois, 10888.88);
+});
+
+test('plano: reimportar atualiza o desconto, contracheque antigo não regride, receita antiga "Fim de consignado" só é sugerida', () => {
+  const a = analisar(cc);
+  const criados = planoContracheque(cc, a, { receitas: [], descontos_folha: [] }).filter((i) => i.tabela).map((i, k) => ({ id: 'd' + k, ...i.criar }));
+  // Mesmo mês já gravado: nada a fazer.
+  assert.equal(planoContracheque(cc, a, { receitas: [], descontos_folha: criados }).filter((i) => i.tabela).length, 0);
+  // Gravado com mês anterior: atualiza parcela_atual e mes_referencia.
+  const antigos = criados.map((x) => ({ ...x, parcela_atual: x.parcela_atual - 1, mes_referencia: '2026-10-01' }));
+  const up = planoContracheque(cc, a, { receitas: [], descontos_folha: antigos }).filter((i) => i.tabela);
+  assert.deepEqual(up.map((i) => i.atualizar), [{ id: 'd0', campos: { parcela_atual: 25, mes_referencia: '2026-11-01' } }, { id: 'd1', campos: { parcela_atual: 27, mes_referencia: '2026-11-01' } }]);
+  // Gravado com mês posterior: não volta.
+  const novos = criados.map((x) => ({ ...x, parcela_atual: x.parcela_atual + 1, mes_referencia: '2026-12-01' }));
+  assert.equal(planoContracheque(cc, a, { receitas: [], descontos_folha: novos }).filter((i) => i.tabela).length, 0);
+  // Receitas antigas: item de remoção DESMARCADO.
+  const velha = { id: 'v1', descricao: 'Fim de consignado R$ 500,00 (10/2028)', valor: 500, recorrente: true, inicio: '2028-11-01', fim: null };
+  const p = planoContracheque(cc, a, { receitas: [velha], descontos_folha: criados });
+  const f = p.find((i) => i.id.startsWith('fimAntigo'));
+  assert.deepEqual([f.marcado, f.apagar], [false, { id: 'v1' }]);
+  // Mantida, a renda de nov/28 soma em dobro; marcada, o "depois" mostra a correção.
+  assert.equal(rendaAntesDepois([velha], p, '2028-11', criados).antes, 1800);
+  f.marcado = true;
+  assert.equal(rendaAntesDepois([velha], p, '2028-11', criados).depois, 10888.88);
+  // Sem a 009 (descontos_folha null): nenhum item de desconto e nada apagado.
+  assert.ok(planoContracheque(cc, a, { receitas: [velha], descontos_folha: null }).every((i) => !i.tabela && !i.apagar));
 });
 
 test('13º e férias viram receita pontual com IR estimado', () => {

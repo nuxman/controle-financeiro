@@ -187,3 +187,54 @@ test('totais das parcelas: próximo mês, restante, terminam em 3 meses e alívi
   assert.equal(t.porPessoa[c.SEM_PESSOA], undefined); // a terminada sem pessoa não entra
   assert.deepEqual(t.alivio, [{ mes: '2027-01', valor: 100 }, { mes: '2027-02', valor: 50 }]);
 });
+
+// ---------------- Descontos em folha (dados fictícios) ----------------
+const EMP = { id: 'e1', descricao: 'Empréstimo Banco Exemplo', valor_parcela: 450, parcela_atual: 26, total_parcelas: 48, mes_referencia: '2026-12-01' };
+
+test('desconto em folha: progresso no mês, no futuro e terminado', () => {
+  assert.deepEqual(c.progressoDesconto(EMP, '2026-12'), { numero: 26, total: 48, faltam: 23, restante: 10350, ultimoMes: '2028-10', sobeEm: '2028-11' });
+  assert.deepEqual(c.progressoDesconto(EMP, '2027-06'), { numero: 32, total: 48, faltam: 17, restante: 7650, ultimoMes: '2028-10', sobeEm: '2028-11' });
+  assert.equal(c.progressoDesconto(EMP, '2028-10').faltam, 1);
+  assert.equal(c.progressoDesconto(EMP, '2028-11'), null);
+});
+
+test('desconto em folha: a renda sobe só no mês seguinte à última parcela; gastos, fixos e parcelas não mudam', () => {
+  assert.equal(c.aumentoDescontos([EMP], '2028-10'), 0);
+  assert.equal(c.aumentoDescontos([EMP], '2028-11'), 450);
+  assert.equal(c.aumentoDescontos(null, '2028-11'), 0);
+  const base = { contas: [], receitas: [{ descricao: 'Salário', valor: 5000, recorrente: true }], compromissos: [{ descricao: 'Luz', valor: 200, recorrente: true }],
+    parcelas: [{ valor_parcela: 100, primeiro_mes: '2028-09-01', quantidade: 6 }], lancamentos: [], config: { gasto_variavel_previsto: 1000, mes_inicio: '2028-09-01' } };
+  const sem = c.projecao(base, '2028-09-10', 4), com = c.projecao({ ...base, descontos_folha: [EMP] }, '2028-09-10', 4);
+  assert.deepEqual(com.map((l) => l.renda), [5000, 5000, 5450, 5450]);
+  for (const k of ['fixos', 'parcelas', 'variavel', 'meta']) assert.deepEqual(com.map((l) => l[k]), sem.map((l) => l[k]), k);
+  assert.equal(Math.round((com[3].acumulado - sem[3].acumulado) * 100) / 100, 900);
+});
+
+test('tabela Price: parcela, saldo, prazo e taxa descoberta pelo saldo', () => {
+  assert.equal(Math.round(c.parcelaPrice(10000, 0.01, 12) * 100) / 100, 888.49);
+  assert.ok(Math.abs(c.saldoPrice(888.4878867834161, 0.01, 12) - 10000) < 1e-6);
+  assert.equal(c.prazoPrice(10000, 888.49, 0.01), 12);
+  assert.equal(c.prazoPrice(10000, 50, 0.01), null); // parcela não cobre os juros
+  assert.ok(Math.abs(c.taxaPrice(c.saldoPrice(500, 0.015, 20), 500, 20) - 0.015) < 1e-9);
+  assert.equal(c.taxaPrice(10000, 500, 20), null); // saldo = soma das parcelas: sem juros positivos
+});
+
+test('simulador: reduzir prazo, reduzir parcela, quitação, X maior que o saldo, sem taxa nem saldo', () => {
+  const op = { extra: 2000, taxa: 2, cdb: 1 };
+  const p = c.simularAmortizacao(EMP, { ...op, modo: 'prazo' }, '2026-12');
+  assert.deepEqual([p.n, p.saldoHoje, p.quitar.economia], [22, 7946.12, 1953.88]);
+  assert.deepEqual([p.novoN, p.evitadas, p.novoTotal, p.terminaEm, p.sobeEm, p.economia], [16, 6, 42, '2028-04', '2028-05', 700]);
+  assert.equal(p.economia, Math.round((6 * 450 - 2000) * 100) / 100);
+  assert.deepEqual(p.comparacao, { taxa: 0.01, meses: 22, rendimento: 489.43, juros: 700, diferenca: 210.57 });
+  const q = c.simularAmortizacao(EMP, { ...op, modo: 'parcela' }, '2026-12');
+  assert.deepEqual([q.novaParcela, q.aumentoJa, q.aumentoJaEm, q.terminaEm, q.sobeEm, q.economia], [336.74, 113.26, '2027-01', '2028-10', '2028-11', 491.72]);
+  const t = c.simularAmortizacao(EMP, { extra: 20000, taxa: 2 }, '2026-12');
+  assert.deepEqual([t.modo, t.sobra, t.economia, t.sobeEm], ['quitar', 12053.88, 1953.88, '2027-01']);
+  assert.match(c.simularAmortizacao(EMP, { extra: 2000 }, '2026-12').erro, /taxa mensal ou o saldo/);
+  // Taxa descoberta pelo saldo (informado em dez/26, já sem a parcela de dez): mesma resposta da taxa de 2%.
+  const s = c.simularAmortizacao(EMP, { extra: 2000, modo: 'prazo', saldo: 7946.12, saldoEm: '2026-12-15' }, '2026-12');
+  assert.equal(s.origemTaxa, 'calculada');
+  assert.ok(Math.abs(s.taxa - 0.02) < 1e-5);
+  assert.equal(s.novoN, 16);
+  assert.match(c.simularAmortizacao(EMP, { extra: 2000, taxa: 2 }, '2028-11').erro, /terminou/);
+});
