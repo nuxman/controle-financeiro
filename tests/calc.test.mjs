@@ -125,3 +125,65 @@ test('categorizar: lanchonete é restaurante/lanche', () => {
   assert.equal(c.categorizar('LANCHONETE EXEMPLO'), 'Restaurantes e lanches');
   assert.equal(c.categorizar('lanche'), 'Restaurantes e lanches');
 });
+
+// ---------- 1.10.0 ----------
+test('saldo esperado: saldo informado − saídas com esta conta depois da data do saldo', () => {
+  const conta = { id: 'k1', saldo: 1000, atualizado_em: '2026-12-01' };
+  const lanc = [
+    { conta_id: 'k1', data: '2026-12-01', valor: 50 },  // no dia do saldo: já estava no saldo informado
+    { conta_id: 'k1', data: '2026-12-02', valor: 100 },
+    { conta_id: 'k1', data: '2026-12-03', valor: 25.5 },
+    { conta_id: 'k2', data: '2026-12-03', valor: 999 }, // outra conta
+    { conta_id: null, data: '2026-12-03', valor: 999 },
+  ];
+  assert.deepEqual(c.saldoEsperado(conta, lanc), { saidas: 125.5, esperado: 874.5, desde: '2026-12-01' });
+});
+
+test('compromissos por pessoa: subtotal, recorrente com fim, pontual do mês à parte, outro mês fora', () => {
+  const comps = [
+    { id: 1, pessoa: 'Ana', valor: 100, recorrente: true },
+    { id: 2, pessoa: 'Ana', valor: 50.5, recorrente: true, inicio: '2026-01-01', fim: '2027-05-01' },
+    { id: 3, pessoa: 'Bruno', valor: 200, recorrente: true },
+    { id: 4, valor: 30, recorrente: true },
+    { id: 5, pessoa: 'Bruno', valor: 80, recorrente: true, fim: '2026-11-01' },   // terminou
+    { id: 6, pessoa: 'Ana', valor: 70, recorrente: true, inicio: '2027-01-01' }, // ainda não começou
+    { id: 7, valor: 900, recorrente: false, mes: '2026-12-01' },                 // pontual deste mês
+    { id: 8, pessoa: 'Ana', valor: 400, recorrente: false, mes: '2027-01-01' },  // pontual de outro mês
+  ];
+  const t = c.totaisCompromissos(comps, '2026-12');
+  assert.deepEqual(t.grupos.map((g) => [g.pessoa, g.subtotal, g.itens.map((x) => x.id)]), [['Ana', 150.5, [1, 2]], ['Bruno', 200, [3]], [c.SEM_PESSOA, 30, [4]]]);
+  assert.equal(t.recorrente, 380.5);
+  assert.deepEqual(t.pontuais, { itens: [comps[6]], total: 900 });
+  assert.deepEqual(t.outros.map((x) => x.id), [5, 6, 8]);
+  assert.equal(c.totaisCompromissos(comps, '2027-06').grupos[0].subtotal, 170); // Ana em jun/27: 100 + 70 (o que ia até mai/27 saiu)
+});
+
+test('progresso da parcela: futura, no mês, última, sem total, terminada', () => {
+  // 6x, gravada com 5 faltando a partir de nov (a 2ª em nov).
+  const p = { valor_parcela: 416.66, primeiro_mes: '2026-11-01', quantidade: 5, total_parcelas: 6 };
+  assert.deepEqual(c.progressoParcela(p, '2026-12'), { numero: 3, total: 6, proximoMes: '2026-12', faltam: 4, restante: 1666.64, ultimoMes: '2027-03', ultima: false });
+  assert.deepEqual(c.progressoParcela(p, '2026-10'), { numero: 2, total: 6, proximoMes: '2026-11', faltam: 5, restante: 2083.3, ultimoMes: '2027-03', ultima: false }); // futura
+  assert.equal(c.progressoParcela(p, '2027-03').numero, 6);
+  assert.equal(c.progressoParcela(p, '2027-03').ultima, true);
+  assert.equal(c.progressoParcela(p, '2027-04'), null); // terminou
+  const sem = c.progressoParcela({ ...p, total_parcelas: null }, '2026-12');
+  assert.equal(sem.numero, null);
+  assert.equal(sem.total, null);
+  assert.equal(sem.faltam, 4);
+});
+
+test('totais das parcelas: próximo mês, restante, terminam em 3 meses e alívio por mês', () => {
+  const ps = [
+    { cartao: 'Cartão 0000', pessoa: 'Ana', valor_parcela: 100, primeiro_mes: '2026-12-01', quantidade: 1 },  // última em dez
+    { cartao: 'Cartão 0000', pessoa: 'Bruno', valor_parcela: 50, primeiro_mes: '2026-11-01', quantidade: 3 }, // última em jan
+    { cartao: 'Nubank', pessoa: 'Ana', valor_parcela: 200, primeiro_mes: '2027-01-01', quantidade: 10 },       // começa em jan
+    { cartao: 'Nubank', valor_parcela: 999, primeiro_mes: '2026-01-01', quantidade: 2 },                       // já terminou
+  ];
+  const t = c.totaisParcelas(ps, '2026-12');
+  assert.deepEqual(t.geral, { proximoMes: 250, restante: 2200, terminam: 2 });
+  assert.deepEqual(t.porCartao['Cartão 0000'], { proximoMes: 50, restante: 200, terminam: 2 });
+  assert.deepEqual(t.porCartao.Nubank, { proximoMes: 200, restante: 2000, terminam: 0 });
+  assert.deepEqual(t.porPessoa.Ana, { proximoMes: 200, restante: 2100, terminam: 1 });
+  assert.equal(t.porPessoa[c.SEM_PESSOA], undefined); // a terminada sem pessoa não entra
+  assert.deepEqual(t.alivio, [{ mes: '2027-01', valor: 100 }, { mes: '2027-02', valor: 50 }]);
+});

@@ -61,7 +61,7 @@ export function criarCliente(url, chave) {
     });
     if (r.status === 401) { salvar(null); throw new Error('SESSAO'); }
     const j = r.status === 204 ? null : await r.json().catch(() => null);
-    if (!r.ok) throw new Error((j && (j.message || j.hint)) || `Erro ${r.status}`);
+    if (!r.ok) throw Object.assign(new Error((j && (j.message || j.hint)) || `Erro ${r.status}`), { code: j?.code }); // code: 23505, 42501...
     return j;
   }
 

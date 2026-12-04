@@ -5,7 +5,8 @@ import { lerPdf, MAX_BYTES } from './import/pdf.js';
 import { textoDe, sha256, detectarTipo } from './import/texto.js';
 import { lerFaturaBradesco, lerFaturaNubank, planoFatura } from './import/faturas.js';
 import { lerContracheque, analisar, planoContracheque, rendaAntesDepois } from './import/contracheque.js';
-import { decodificar, lerExtratoBradesco, planoExtrato, registrosExtrato, totaisPorClasse, podeMarcar, CLASSES } from './import/extrato.js';
+import { decodificar, lerExtratoBradesco, planoExtrato, registrosExtrato, totaisPorClasse, podeMarcar, CLASSES, contaBradesco } from './import/extrato.js';
+import { planoMensagens } from './import/mensagens.js';
 import * as g from './import/gravar.js';
 import { VERSAO, DATA_VERSAO } from './versao.js';
 
@@ -103,7 +104,9 @@ async function carregar() {
   }
 }
 
-function renderTudo() { renderPainel(); renderCadastros(); preencherConfig(); renderSms(); }
+function renderTudo() { renderPainel(); renderCadastros(); preencherConfig(); renderSms(); preencherContas(); }
+const correntes = () => dados.contas.filter((x) => x.tipo === 'corrente');
+const nomeConta = (id) => dados.contas.find((x) => x.id === id)?.nome;
 
 // ---------------- Painel ----------------
 const STATUS = { ok: ['Bem', 'ok'], atencao: ['Atenção', 'atencao'], ruim: ['Preocupante', 'ruim'], sem_dados: ['Faltam dados', 'neutro'] };
@@ -171,7 +174,7 @@ function renderPainel() {
 
   $('#ultimos').replaceChildren(...(dados.lancamentos.slice(0, 15).map((l) => h('li', {},
     h('span', { class: 'data' }, l.data.split('-').reverse().slice(0, 2).join('/')),
-    h('span', { class: 'desc' }, l.descricao || l.categoria, h('small', {}, ` ${l.categoria} · ${l.meio}` + (l.origem === 'sms' ? ` · sms · final ${l.cartao_final || '?'}` : ''))),
+    h('span', { class: 'desc' }, l.descricao || l.categoria, h('small', {}, ` ${l.categoria} · ${l.meio}` + (l.origem === 'sms' ? ` · sms · final ${l.cartao_final || '?'}` : '') + (nomeConta(l.conta_id) ? ` · ${nomeConta(l.conta_id)}` : ''))),
     h('strong', {}, c.brl(l.valor)),
     h('button', { type: 'button', class: 'mini', 'aria-label': 'Apagar', onclick: () => apagar('lancamentos', l.id) }, '✕')))));
   if (!dados.lancamentos.length) $('#ultimos').append(h('li', { class: 'nota' }, 'Nada lançado ainda. Use a aba Lançar.'));
@@ -188,11 +191,24 @@ fr.data.value = c.hojeISO();
 let tocouCategoria = false, tocouMeio = false;
 fr.categoria.addEventListener('change', () => { tocouCategoria = true; });
 fr.meio.addEventListener('change', () => { tocouMeio = true; });
+// Conta (débito, Pix, dinheiro): só contas-correntes; a última usada fica no navegador.
+const CHAVE_CONTA = 'cf.conta';
+const lerUltimaConta = () => { try { return localStorage.getItem(CHAVE_CONTA) || ''; } catch { return ''; } };
+function preencherContas() {
+  const atual = fr.conta.value || lerUltimaConta();
+  fr.conta.replaceChildren(new Option('—', ''), ...correntes().map((x) => new Option(x.nome, x.id)));
+  fr.conta.value = correntes().some((x) => x.id === atual) ? atual : '';
+  mostrarConta();
+}
+const ehCredito = () => fr.meio.value === 'credito' || c.parseRapido(fr.texto.value).parcelas > 1;
+function mostrarConta() { $('#campo-conta').hidden = ehCredito() || !correntes().length; }
+fr.meio.addEventListener('change', mostrarConta);
 fr.texto.addEventListener('input', () => {
   const p = c.parseRapido(fr.texto.value);
   if (p.erro) { $('#previa').textContent = fr.texto.value ? p.erro : ''; return; }
   if (!tocouCategoria) fr.categoria.value = p.categoria;
   if (!tocouMeio) fr.meio.value = p.meio;
+  mostrarConta();
   $('#previa').textContent = `${c.brl(p.valor)} · ${p.descricao}` + (p.parcelas > 1 ? ` · ${p.parcelas}x de ${c.brl(p.valor / p.parcelas)}` : '');
 });
 fr.addEventListener('submit', async (ev) => {
@@ -202,16 +218,55 @@ fr.addEventListener('submit', async (ev) => {
   const btn = fr.querySelector('button'); btn.disabled = true;
   await seguro(async () => {
     if (p.parcelas > 1) {
-      await db.inserir('parcelas', { descricao: p.descricao, categoria: fr.categoria.value, valor_parcela: Math.round(p.valor / p.parcelas * 100) / 100, primeiro_mes: c.mesDe(fr.data.value) + '-01', quantidade: p.parcelas, cartao: 'crédito' });
+      await db.inserir('parcelas', { descricao: p.descricao, categoria: fr.categoria.value, valor_parcela: Math.round(p.valor / p.parcelas * 100) / 100, primeiro_mes: c.mesDe(fr.data.value) + '-01', quantidade: p.parcelas, total_parcelas: p.parcelas, cartao: 'crédito' });
     } else {
-      await db.inserir('lancamentos', { data: fr.data.value, valor: p.valor, descricao: p.descricao, categoria: fr.categoria.value, meio: fr.meio.value });
+      const conta = fr.meio.value !== 'credito' && fr.conta.value;
+      await db.inserir('lancamentos', { data: fr.data.value, valor: p.valor, descricao: p.descricao, categoria: fr.categoria.value, meio: fr.meio.value, ...(conta ? { conta_id: conta } : {}) });
+      if (conta) try { localStorage.setItem(CHAVE_CONTA, conta); } catch { /* modo privado */ }
     }
     await carregar();
     const r = c.resumoMes(dados, c.hojeISO());
     aviso(`Registrado. Disponível hoje: ${c.brl(Math.max(0, r.restanteHoje))}` + (r.restanteHoje < 0 ? ` (${c.brl(-r.restanteHoje)} acima do ritmo)` : ''));
-    fr.texto.value = ''; $('#previa').textContent = ''; tocouCategoria = tocouMeio = false; fr.data.value = c.hojeISO();
+    fr.texto.value = ''; $('#previa').textContent = ''; tocouCategoria = tocouMeio = false; fr.data.value = c.hojeISO(); mostrarConta();
   });
   btn.disabled = false;
+});
+
+// ---------------- Colar mensagens do banco ----------------
+// O texto colado é lido aqui (mesmo parser da função sms, js/sms.js). Só as compras marcadas são gravadas, como o usuário logado.
+const NOTA_MSG = { ja_registrada: 'já registrada', repetida: 'repetida nesta colagem', fora_da_faixa: 'data fora da faixa (até 90 dias atrás)' };
+const fc = $('#form-colar');
+fc.addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const itens = await planoMensagens(fc.texto.value, dados, new Date());
+  const caixa = $('#revisao-colar');
+  if (!itens.length) { caixa.replaceChildren(h('p', { class: 'nota atencao' }, 'Nenhuma mensagem começando com "BRADESCO CARTOES:" ou "BRADESCO:".')); return; }
+  const linhas = itens.map((i) => {
+    if (!i.compra) return h('tr', { class: 'dup' }, h('td', {}), h('td', { colspan: '5' }, i.tipo === 'aviso' ? 'Aviso de limite: ignorado' : 'Mensagem não reconhecida', h('small', {}, i.texto.slice(0, 80))));
+    const cb = h('input', { type: 'checkbox', checked: i.marcado, disabled: i.status !== 'ok', 'aria-label': 'Gravar' });
+    cb.addEventListener('change', () => { i.marcado = cb.checked; });
+    const cat = h('select', { 'aria-label': 'Categoria' }, c.CATEGORIAS.map((k) => h('option', { value: k, selected: k === i.linha.categoria }, k)));
+    cat.addEventListener('change', () => { i.linha.categoria = cat.value; });
+    const n = i.compra.parcelas;
+    return h('tr', { class: i.status !== 'ok' ? 'dup' : null },
+      h('td', {}, cb), h('td', {}, dataBR(i.data).slice(0, 5)),
+      h('td', {}, i.linha.descricao, h('small', {}, [`final ${i.compra.cartaoFinal}`, NOTA_MSG[i.status]].filter(Boolean).join(' · '))),
+      h('td', { class: 'd' }, c.brl(i.compra.centavos / 100)),
+      h('td', {}, n > 1 ? `${n}x de ${c.brl(i.linha.valor_parcela)}` : 'à vista'),
+      h('td', {}, cat));
+  });
+  const btn = h('button', { type: 'button' }, 'Gravar marcadas');
+  btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    const r = await seguro(() => g.gravarMensagens(db, itens));
+    if (!r) { btn.disabled = false; return; }
+    await carregar();
+    caixa.replaceChildren(h('p', { class: 'ok' }, `${r.gravadas} compra(s) gravada(s)` + (r.jaRegistradas ? `, ${r.jaRegistradas} já estava(m) registrada(s).` : '.')));
+    fc.reset();
+  });
+  caixa.replaceChildren(h('div', { class: 'tabela' }, h('table', {},
+    h('thead', {}, h('tr', {}, ['Gravar', 'Data', 'Loja', 'Valor', 'Parcelas', 'Categoria'].map((t, k) => h('th', { class: k === 3 ? 'd' : null }, t)))),
+    h('tbody', {}, linhas))), btn);
 });
 
 // ---------------- Simulador ----------------
@@ -249,17 +304,18 @@ const dataParaMes = (v) => (v ? String(v).slice(0, 7) : '');
 const CADASTROS = [
   { tabela: 'contas', titulo: 'Contas e saldos', ajuda: 'Atualize o saldo quando conferir no banco. Dólar ou bitcoin: informe só a quantidade e a cotação (em R$); a conta vira investimento e não entra no saldo inicial nem no disponível. Nunca digite seed phrase, chave privada ou PIN.',
     campos: [['nome', 'Nome', 'text'], ['tipo', 'Tipo', ['corrente', 'reserva', 'investimento']], ['moeda', 'Moeda', c.MOEDAS], ['saldo', 'Saldo (R$, se em reais)', 'money?'], ['quantidade', 'Quantidade (USD/BTC)', 'qtd'], ['cotacao', 'Cotação em R$ (USD/BTC)', 'qtd']],
-    linha: (x) => [`${x.nome} · ${x.tipo}` + (x.moeda && x.moeda !== 'BRL' ? ` · ${Number(x.quantidade).toLocaleString('pt-BR', { maximumFractionDigits: 8 })} ${x.moeda} × ${c.brl(x.cotacao)}${x.cotacao_em ? ' em ' + dataBR(x.cotacao_em) : ''}` : ''), c.brl(x.saldo)],
+    linha: (x) => [`${x.nome} · ${x.tipo}` + (x.moeda && x.moeda !== 'BRL' ? ` · ${Number(x.quantidade).toLocaleString('pt-BR', { maximumFractionDigits: 8 })} ${x.moeda} × ${c.brl(x.cotacao)}${x.cotacao_em ? ' em ' + dataBR(x.cotacao_em) : ''}` : '') + esperadoConta(x), c.brl(x.saldo)],
     ajustar: normalizarConta },
   { tabela: 'receitas', titulo: 'Receitas', ajuda: 'Salário (recorrente) e entradas pontuais como 13º, bônus ou valores a receber.',
     campos: [['descricao', 'Descrição', 'text'], ['valor', 'Valor (R$)', 'money'], ['recorrente', 'Todo mês', 'bool'], ['mes', 'Mês (se pontual)', 'month'], ['inicio', 'A partir de', 'month'], ['fim', 'Até', 'month']],
     linha: (x) => [`${x.descricao} · ${x.recorrente ? 'mensal' : c.nomeMes(dataParaMes(x.mes))}`, c.brl(x.valor)] },
   { tabela: 'compromissos', titulo: 'Contas fixas e compromissos', ajuda: 'Contas mensais (luz, internet, assinaturas) e pagamentos pontuais (ex.: fatura já fechada).',
-    campos: [['descricao', 'Descrição', 'text'], ['categoria', 'Categoria', c.CATEGORIAS], ['valor', 'Valor (R$)', 'money'], ['recorrente', 'Todo mês', 'bool'], ['mes', 'Mês (se pontual)', 'month'], ['inicio', 'A partir de', 'month'], ['fim', 'Até', 'month']],
-    linha: (x) => [`${x.descricao} · ${x.recorrente ? 'mensal' : c.nomeMes(dataParaMes(x.mes))}`, c.brl(x.valor)] },
-  { tabela: 'parcelas', titulo: 'Parcelas em andamento', ajuda: 'Informe o mês da próxima parcela e quantas ainda faltam.',
-    campos: [['descricao', 'Descrição', 'text'], ['categoria', 'Categoria', c.CATEGORIAS], ['cartao', 'Cartão', 'text'], ['valor_parcela', 'Valor da parcela (R$)', 'money'], ['primeiro_mes', 'Próxima parcela em', 'month'], ['quantidade', 'Faltam', 'int']],
-    linha: (x) => [`${x.descricao} · ${x.quantidade}x a partir de ${c.nomeMes(dataParaMes(x.primeiro_mes))}${x.cartao ? ' · ' + x.cartao : ''}`, c.brl(x.valor_parcela)] },
+    campos: [['descricao', 'Descrição', 'text'], ['categoria', 'Categoria', c.CATEGORIAS], ['valor', 'Valor (R$)', 'money'], ['pessoa', 'Pessoa', 'pessoa'], ['recorrente', 'Todo mês', 'bool'], ['mes', 'Mês (se pontual)', 'month'], ['inicio', 'A partir de', 'month'], ['fim', 'Até', 'month']],
+    linha: (x) => [`${x.descricao} · ${x.recorrente ? 'mensal' + (x.fim ? ` até ${c.nomeMes(dataParaMes(x.fim))}` : '') : c.nomeMes(dataParaMes(x.mes))}`, c.brl(x.valor)],
+    editar: true, lista: (itens, item) => listaCompromissos(itens, item) },
+  { tabela: 'parcelas', titulo: 'Parcelas em andamento', ajuda: 'Informe o mês da próxima parcela e quantas ainda faltam. O total de parcelas da compra (opcional) mostra o progresso, como "3/6".',
+    campos: [['descricao', 'Descrição', 'text'], ['categoria', 'Categoria', c.CATEGORIAS], ['cartao', 'Cartão', 'text'], ['pessoa', 'Pessoa', 'pessoa'], ['valor_parcela', 'Valor da parcela (R$)', 'money'], ['primeiro_mes', 'Próxima parcela em', 'month'], ['quantidade', 'Faltam', 'int'], ['total_parcelas', 'Total de parcelas', 'int?']],
+    linha: (x) => linhaParcela(x), editar: true, lista: (itens, item) => listaParcelas(itens, item) },
   { tabela: 'limites', titulo: 'Referência de gasto por categoria', ajuda: 'Opcional. Usado só para mostrar quanto da referência você já usou.',
     campos: [['categoria', 'Categoria', c.CATEGORIAS], ['limite_mensal', 'Valor mensal (R$)', 'money']],
     linha: (x) => [x.categoria, c.brl(x.limite_mensal)] },
@@ -273,12 +329,17 @@ function campo([nome, rotulo, tipo]) {
   else if (tipo === 'money?') input = h('input', { type: 'number', name: nome, step: '0.01', min: '-9999999', max: '99999999', inputmode: 'decimal' });
   else if (tipo === 'qtd') input = h('input', { type: 'number', name: nome, step: 'any', min: '0', max: '99999999', inputmode: 'decimal' });
   else if (tipo === 'int') input = h('input', { type: 'number', name: nome, step: '1', min: '1', max: '48', required: true });
+  else if (tipo === 'int?') input = h('input', { type: 'number', name: nome, step: '1', min: '1', max: '48' });
+  else if (tipo === 'pessoa') input = h('input', { type: 'text', name: nome, maxlength: '30', list: 'pessoas', autocomplete: 'off' });
   else if (tipo === 'month') input = h('input', { type: 'month', name: nome });
   else input = h('input', { type: 'text', name: nome, maxlength: '80', required: nome !== 'cartao' });
   return h('label', {}, rotulo, input);
 }
 
 function renderCadastros() {
+  // Sugestões de pessoa: os valores já usados (nada fixo no código).
+  const pessoas = [...new Set([...dados.compromissos, ...dados.parcelas].map((x) => (x.pessoa || '').trim()).filter(Boolean))].sort();
+  $('#pessoas').replaceChildren(...pessoas.map((p) => h('option', { value: p })));
   $('#cadastros').replaceChildren(...CADASTROS.map((cfg) => {
     const form = h('form', { class: 'form-cad' }, h('div', { class: 'linha' }, cfg.campos.map(campo)), h('button', { type: 'submit' }, 'Adicionar'));
     form.addEventListener('submit', async (ev) => {
@@ -289,11 +350,15 @@ function renderCadastros() {
         if (tipo === 'bool') linha[nome] = el.checked;
         else if (tipo === 'month') linha[nome] = mesParaData(el.value);
         else if (tipo === 'money' || tipo === 'int') linha[nome] = Number(el.value);
-        else if (tipo === 'money?' || tipo === 'qtd') linha[nome] = el.value === '' ? null : Number(el.value);
+        else if (tipo === 'money?' || tipo === 'qtd' || tipo === 'int?') linha[nome] = el.value === '' ? null : Number(el.value);
+        else if (tipo === 'pessoa') linha[nome] = el.value.replace(/\s+/g, ' ').trim().slice(0, 30) || null;
         else linha[nome] = el.value.trim() || null;
       }
       if ('recorrente' in linha && !linha.recorrente && !linha.mes) { aviso('Informe o mês ou marque "Todo mês".', 'atencao'); return; }
+      if (linha.total_parcelas != null && linha.total_parcelas < linha.quantidade) { aviso('O total de parcelas não pode ser menor que as que faltam.', 'atencao'); return; }
       const antes = form.dataset.editando && dados[cfg.tabela].find((x) => x.id === form.dataset.editando);
+      // Colunas da 008 vazias num item novo: não manda (o cadastro continua funcionando antes da migração).
+      for (const k of ['pessoa', 'total_parcelas']) if (k in linha && linha[k] == null && !(antes && k in antes)) delete linha[k];
       if (antes && linha.cotacao != null && Number(antes.cotacao) === linha.cotacao) linha.cotacao_em = antes.cotacao_em; // cotação não mudou: mantém a data
       if (cfg.ajustar) { const erro = cfg.ajustar(linha); if (erro) { aviso(erro, 'atencao'); return; } }
       const id = form.dataset.editando;
@@ -306,15 +371,68 @@ function renderCadastros() {
     return h('div', { class: 'card' },
       h('h2', {}, cfg.titulo), h('p', { class: 'nota' }, cfg.ajuda),
       cfg.tabela === 'contas' && itens.some((x) => x.moeda && x.moeda !== 'BRL') ? h('button', { type: 'button', class: 'sec', onclick: atualizarCotacoes }, 'Atualizar cotação (dólar e bitcoin)') : null,
-      h('ul', { class: 'lista' }, itens.length ? itens.map((x) => {
-        const [txt, val] = cfg.linha(x);
-        const acoes = [h('button', { type: 'button', class: 'mini', 'aria-label': 'Apagar', onclick: () => apagar(cfg.tabela, x.id) }, '✕')];
-        if (cfg.tabela === 'contas') acoes.unshift(h('button', { type: 'button', class: 'mini', onclick: () => editarSaldo(x) }, 'saldo'),
-          h('button', { type: 'button', class: 'mini', onclick: () => editarConta(form, x) }, 'editar'));
-        return h('li', {}, h('span', { class: 'desc' }, txt), h('strong', {}, val), ...acoes);
-      }) : h('li', { class: 'nota' }, 'Nada cadastrado.')),
+      h('ul', { class: 'lista' }, !itens.length ? h('li', { class: 'nota' }, 'Nada cadastrado.')
+        : cfg.lista ? cfg.lista(itens, (x) => itemCadastro(cfg, form, x)) : itens.map((x) => itemCadastro(cfg, form, x))),
       h('details', {}, h('summary', {}, 'Adicionar'), form));
   }));
+}
+
+function itemCadastro(cfg, form, x) {
+  const [txt, val] = cfg.linha(x);
+  const acoes = [h('button', { type: 'button', class: 'mini', 'aria-label': 'Apagar', onclick: () => apagar(cfg.tabela, x.id) }, '✕')];
+  if (cfg.tabela === 'contas') acoes.unshift(h('button', { type: 'button', class: 'mini', onclick: () => editarSaldo(x) }, 'saldo'));
+  if (cfg.tabela === 'contas' || cfg.editar) acoes.unshift(h('button', { type: 'button', class: 'mini', onclick: () => editarItem(form, x, cfg) }, 'editar'));
+  return h('li', {}, h('span', { class: 'desc' }, txt), h('strong', {}, val), ...acoes);
+}
+const linhaTotal = (txt, val, cls = 'total') => h('li', { class: cls }, h('span', { class: 'desc' }, txt), val == null ? null : h('strong', {}, val));
+const mesAtual = () => c.mesDe(c.hojeEfetivo(dados));
+
+// Saldo esperado (informativo): saldo informado − saídas lançadas com esta conta depois da data do saldo.
+function esperadoConta(x) {
+  if (x.tipo !== 'corrente' || (x.moeda && x.moeda !== 'BRL') || !x.atualizado_em) return '';
+  const e = c.saldoEsperado(x, dados.lancamentos);
+  return ` · informado em ${dataBR(e.desde)} · esperado hoje ${c.brl(e.esperado)} (diferença ${c.brl(-e.saidas)}: saídas lançadas nesta conta desde então)`;
+}
+
+// Compromissos agrupados por pessoa, com subtotal; total recorrente do mês e % da renda recorrente; pontuais do mês à parte.
+function listaCompromissos(itens, item) {
+  const mes = mesAtual();
+  const t = c.totaisCompromissos(itens, mes);
+  const renda = c.receitasMes(dados.receitas.filter((r) => r.recorrente), mes);
+  const out = [];
+  for (const g of t.grupos) out.push(linhaTotal(g.pessoa, c.brl(g.subtotal), 'grupo'), ...g.itens.map(item));
+  out.push(linhaTotal(`Total mensal recorrente em ${c.nomeMes(mes)}` + (renda > 0 ? ` · ${c.pct(t.recorrente / renda)} da renda recorrente` : ''), c.brl(t.recorrente)));
+  if (t.pontuais.itens.length) out.push(linhaTotal(`Pontuais de ${c.nomeMes(mes)} (faturas, boletos únicos)`, null, 'grupo'), ...t.pontuais.itens.map(item), linhaTotal('Total pontual do mês', c.brl(t.pontuais.total)));
+  if (t.outros.length) out.push(h('li', {}, h('details', {}, h('summary', {}, `Outros meses (${t.outros.length})`), h('ul', { class: 'lista' }, t.outros.map(item)))));
+  return out;
+}
+
+// "Loja · Bradesco 0000 · 6x de R$ 416,66 · próxima 3/6 em jan/27 · faltam 4 (R$ 1.666,64) · termina abr/27"
+function linhaParcela(x) {
+  const g = c.progressoParcela(x, mesAtual());
+  const ini = [x.descricao, x.cartao, x.pessoa].filter(Boolean).join(' · ');
+  if (!g) return [`${ini} · terminada`, c.brl(x.valor_parcela)];
+  const desc = h('span', {}, `${ini} · ${g.total ? g.total + 'x' : 'parcela'} de ${c.brl(x.valor_parcela)} · próxima ${g.numero ? g.numero + '/' + g.total + ' ' : ''}em ${c.nomeMes(g.proximoMes)}` +
+    ` · faltam ${g.faltam} (${c.brl(g.restante)}) · termina ${c.nomeMes(g.ultimoMes)}`, g.ultima ? h('span', { class: 'ultima' }, ' · última parcela') : null);
+  return [desc, c.brl(x.valor_parcela)];
+}
+
+// Parcelas: só as que não terminaram; totais por cartão, por pessoa e geral; alívio nos próximos meses.
+function listaParcelas(itens, item) {
+  const mes = mesAtual();
+  const ativas = itens.filter((x) => c.progressoParcela(x, mes));
+  if (!ativas.length) return [h('li', { class: 'nota' }, 'Nenhuma parcela em andamento.')];
+  const t = c.totaisParcelas(ativas, mes);
+  const prox = c.nomeMes(c.addMeses(mes, 1));
+  const resumo = (nome, x) => linhaTotal(`${nome} · parcelas de ${prox}: ${c.brl(x.proximoMes)} · terminam nos próximos 3 meses: ${x.terminam}`, `falta ${c.brl(x.restante)}`);
+  const out = ativas.map(item);
+  out.push(linhaTotal('Totais', null, 'grupo'));
+  const cartoes = Object.entries(t.porCartao), pessoas = Object.entries(t.porPessoa);
+  if (cartoes.length > 1) out.push(...cartoes.map(([k, x]) => resumo(k, x)));
+  if (pessoas.length > 1) out.push(...pessoas.map(([k, x]) => resumo(k, x)));
+  out.push(resumo('Geral', t.geral));
+  out.push(...t.alivio.map((a) => h('li', { class: 'nota' }, `Em ${c.nomeMes(a.mes)} deixam de sair ${c.brl(a.valor)}.`)));
+  return out;
 }
 
 // Valida e completa uma conta antes de gravar. Devolve a mensagem de erro, ou nada.
@@ -332,12 +450,18 @@ function normalizarConta(x) {
   x.atualizado_em = c.hojeISO();
 }
 
-// Abre o formulário de contas preenchido com a conta; ao salvar, atualiza em vez de criar.
-function editarConta(form, x) {
+// Abre o formulário preenchido com o item; ao salvar, atualiza em vez de criar.
+function editarItem(form, x, cfg) {
   form.dataset.editando = x.id;
-  for (const k of ['nome', 'tipo', 'saldo', 'quantidade', 'cotacao']) form.elements[k].value = x[k] ?? '';
-  form.elements.moeda.value = x.moeda || 'BRL';
-  form.querySelector('button[type=submit]').textContent = `Salvar ${x.nome}`;
+  for (const [k, , tipo] of cfg.campos) {
+    const el = form.elements[k];
+    if (tipo === 'bool') { el.checked = !!x[k]; continue; }
+    const v = tipo === 'month' ? dataParaMes(x[k]) : k === 'moeda' ? x.moeda || 'BRL' : String(x[k] ?? '');
+    // Valor antigo fora da lista (ex.: categoria 'Contas', padrão do banco): acrescenta a opção para não se perder.
+    if (el.tagName === 'SELECT' && v && ![...el.options].some((o) => o.value === v)) el.append(new Option(v, v));
+    el.value = v;
+  }
+  form.querySelector('button[type=submit]').textContent = `Salvar ${x.nome || x.descricao}`;
   const det = form.closest('details'); det.open = true; det.scrollIntoView({ block: 'nearest' });
 }
 
@@ -526,14 +650,15 @@ function revisarFatura(f, hash) {
     const cat = h('select', { 'aria-label': 'Categoria' }, c.CATEGORIAS.map((k) => h('option', { value: k, selected: k === l.categoria }, k)));
     cat.addEventListener('change', () => { l.categoria = cat.value; if (l.parcelaNova) l.parcelaNova.categoria = cat.value; });
     let acao = ACAO[l.acao] + (l.parcela ? ` (parcela ${l.parcela.k}/${l.parcela.n})` : '');
-    if (l.parcelaNova) acao += ` · ${l.parcelaNova.quantidade}x a partir de ${c.nomeMes(c.mesDe(l.parcelaNova.primeiro_mes))}` + (l.parcelaExistente ? ' · parcela já cadastrada, será atualizada' : '');
+    if (l.jaSms) acao = 'Já lançada pelas mensagens: não será gravada de novo' + (l.parcela ? ` (parcela ${l.parcela.k}/${l.parcela.n})` : '');
+    else if (l.parcelaNova) acao += ` · ${l.parcelaNova.quantidade}x a partir de ${c.nomeMes(c.mesDe(l.parcelaNova.primeiro_mes))}` + (l.parcelaExistente ? ' · parcela já cadastrada, será atualizada' : '');
     else if (l.parcelaExistente) acao += ' · era a última: remove a cadastrada';
     let escolha = null;
-    if (l.duplicata) {
+    if (l.duplicata && !l.jaSms) {
       escolha = h('select', { 'aria-label': 'Qual manter' }, h('option', { value: 'meu' }, 'Manter o já lançado'), h('option', { value: 'importado' }, 'Manter o importado'));
       escolha.addEventListener('change', () => { l.manter = escolha.value; });
     }
-    return h('tr', { class: l.duplicata ? 'dup' : null },
+    return h('tr', { class: l.duplicata || l.jaSms ? 'dup' : null },
       h('td', {}, dataBR(l.data).slice(0, 5)),
       h('td', {}, l.descricao, l.duplicata ? h('small', {}, `Parecido com: ${dataBR(l.duplicata.data)} ${l.duplicata.descricao || l.duplicata.categoria} ${c.brl(l.duplicata.valor)}${l.duplicata.origem === 'whatsapp' ? ' (via WhatsApp)' : ''}`) : null),
       h('td', { class: 'd' }, c.brl(l.valor)),
@@ -573,7 +698,7 @@ function gravarFatura(f, p, hash, criarFatura) {
     if (comp && !p.compromissoExistente) await db.inserir('compromissos', { ...comp, importacao_id: id });
   }, async () => {
     for (const l of p.linhas) {
-      if (l.parcelaExistente && l.parcelaNova) await db.atualizar('parcelas', l.parcelaExistente, { primeiro_mes: l.parcelaNova.primeiro_mes, quantidade: l.parcelaNova.quantidade, valor_parcela: l.parcelaNova.valor_parcela });
+      if (l.parcelaExistente && l.parcelaNova) await db.atualizar('parcelas', l.parcelaExistente, { primeiro_mes: l.parcelaNova.primeiro_mes, quantidade: l.parcelaNova.quantidade, valor_parcela: l.parcelaNova.valor_parcela, ...(l.parcelaNova.total_parcelas ? { total_parcelas: l.parcelaNova.total_parcelas } : {}) });
       else if (l.parcelaExistente) await db.apagar('parcelas', l.parcelaExistente);
       if (l.duplicata && l.manter === 'importado') await db.apagar('lancamentos', l.duplicata.id);
     }
@@ -707,10 +832,13 @@ function revisarExtrato(ex, hash) {
       h('td', {}, l.valor < 0 ? h('label', { class: 'check' }, comp, 'mensal') : '—'));
   });
   mostrarTotais();
+  // Conta de onde saíram os gastos (vai em conta_id). Pré-seleciona a conta-corrente com "Bradesco" no nome.
+  const conta = h('select', { 'aria-label': 'Conta' }, new Option('— sem conta —', ''), ...correntes().map((x) => new Option(x.nome, x.id)));
+  conta.value = contaBradesco(dados.contas) || '';
   const btn = h('button', { type: 'button' }, 'Gravar');
   btn.addEventListener('click', async () => {
     btn.disabled = true;
-    const r = registrosExtrato(p, dados.compromissos);
+    const r = registrosExtrato(p, dados.compromissos, conta.value || null);
     if (await gravar(() => g.gravarExtrato(db, ex, r, hash))) concluido(`Extrato importado: ${r.lancamentos.length} gasto(s)` + (r.compromissos.length ? ` e ${r.compromissos.length} compromisso(s) mensal(is).` : '.'));
     else btn.disabled = false;
   });
@@ -719,7 +847,7 @@ function revisarExtrato(ex, hash) {
     h('div', { class: 'tabela' }, h('table', {},
       h('thead', {}, h('tr', {}, ['Gravar', 'Data', 'Descrição', 'Valor', 'Classe', 'Categoria', 'Compromisso'].map((t, i) => h('th', { class: i === 3 ? 'd' : null }, t)))),
       h('tbody', {}, linhas))),
-    btn));
+    h('label', {}, 'Conta dos gastos ', conta), btn));
 }
 
 // ---------------- Início ----------------

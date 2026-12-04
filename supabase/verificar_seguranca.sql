@@ -115,3 +115,25 @@ select
   (select pg_get_constraintdef(oid) like '%extrato_bradesco%' from pg_constraint
      where conrelid = 'public.importacoes'::regclass and conname = 'importacoes_tipo_check')            as tipo_extrato_aceito,
   not has_table_privilege('anon', 'public.lancamentos', 'select,insert,update,delete')                  as anon_sem_acesso;
+
+-- Conta, pessoa e progresso das parcelas (rode depois do 008_pessoas_parcelas_conta.sql). Esperado: todas as colunas "true".
+-- (has_column_privilege com vários privilégios separados por vírgula vale se tiver QUALQUER um: por isso um por vez.)
+select
+  (select count(*) = 1 from information_schema.columns where table_schema = 'public' and table_name = 'lancamentos' and column_name = 'conta_id') as coluna_conta_id,
+  (select count(*) = 1 from information_schema.columns where table_schema = 'public' and table_name = 'compromissos' and column_name = 'pessoa') as coluna_pessoa_compromissos,
+  (select count(*) = 2 from information_schema.columns where table_schema = 'public' and table_name = 'parcelas'
+     and column_name in ('pessoa', 'total_parcelas'))                                                    as colunas_parcelas,
+  (select count(*) = 1 from pg_constraint where conrelid = 'public.lancamentos'::regclass and contype = 'f'
+     and pg_get_constraintdef(oid) like '%(conta_id)%contas%ON DELETE SET NULL%')                        as fk_conta_set_null,
+  exists (select 1 from pg_trigger where tgrelid = 'public.lancamentos'::regclass and tgname = 'conta_do_dono') as trigger_conta_do_dono,
+  (select not prosecdef from pg_proc where oid = 'public.conta_do_dono()'::regprocedure)                as trigger_security_invoker,
+  (select count(*) = 1 from pg_indexes where schemaname = 'public' and tablename = 'lancamentos' and indexname = 'lancamentos_user_conta') as indice_conta,
+  (select count(*) = 3 from pg_constraint where conname in ('compromissos_pessoa_check', 'parcelas_pessoa_check', 'parcelas_total_parcelas_check')) as regras_008,
+  (has_column_privilege('authenticated', 'public.lancamentos', 'conta_id', 'select') and has_column_privilege('authenticated', 'public.lancamentos', 'conta_id', 'insert') and has_column_privilege('authenticated', 'public.lancamentos', 'conta_id', 'update')) as app_conta_id,
+  (has_column_privilege('authenticated', 'public.compromissos', 'pessoa', 'select') and has_column_privilege('authenticated', 'public.compromissos', 'pessoa', 'insert') and has_column_privilege('authenticated', 'public.compromissos', 'pessoa', 'update')) as app_pessoa_compromissos,
+  (has_column_privilege('authenticated', 'public.parcelas', 'pessoa', 'select') and has_column_privilege('authenticated', 'public.parcelas', 'pessoa', 'insert') and has_column_privilege('authenticated', 'public.parcelas', 'pessoa', 'update')) as app_pessoa_parcelas,
+  (has_column_privilege('authenticated', 'public.parcelas', 'total_parcelas', 'select') and has_column_privilege('authenticated', 'public.parcelas', 'total_parcelas', 'insert') and has_column_privilege('authenticated', 'public.parcelas', 'total_parcelas', 'update')) as app_total_parcelas,
+  has_column_privilege('service_role', 'public.parcelas', 'total_parcelas', 'insert')                   as funcao_sms_grava_total,
+  not has_table_privilege('anon', 'public.lancamentos', 'select,insert,update,delete')
+    and not has_table_privilege('anon', 'public.parcelas', 'select,insert,update,delete')
+    and not has_table_privilege('anon', 'public.compromissos', 'select,insert,update,delete')            as anon_sem_acesso;

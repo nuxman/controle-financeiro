@@ -237,3 +237,68 @@ export function cotacoesDaApi(json) {
   }
   return out;
 }
+
+// ---------------- Conta: saldo esperado ----------------
+// Saldo informado (na data atualizado_em) − saídas lançadas com conta_id desta conta DEPOIS dessa data.
+// Só informativo (não muda o disponível): o que não foi lançado com a conta não aparece aqui.
+export function saldoEsperado(conta, lancamentos) {
+  const desde = String(conta.atualizado_em || '').slice(0, 10);
+  const saidas = r2(soma(lancamentos.filter((l) => l.conta_id === conta.id && String(l.data) > desde), (l) => num(l.valor)));
+  return { saidas, esperado: r2(num(conta.saldo) - saidas), desde };
+}
+
+// ---------------- Compromissos por pessoa ----------------
+// Para o mês M: recorrentes que valem em M (inicio ≤ M ≤ fim) agrupados por pessoa (sem pessoa = 'Sem pessoa'),
+// cada grupo com subtotal; pontuais de M à parte; o resto (pontuais de outros meses, recorrentes fora do período) em `outros`.
+export const SEM_PESSOA = 'Sem pessoa';
+export function totaisCompromissos(comps, mes) {
+  const porPessoa = new Map();
+  const pontuais = [], outros = [];
+  for (const x of comps) {
+    if (!ativoNoMes(x, mes)) { outros.push(x); continue; }
+    if (!x.recorrente) { pontuais.push(x); continue; }
+    const p = (x.pessoa || '').trim() || SEM_PESSOA;
+    if (!porPessoa.has(p)) porPessoa.set(p, []);
+    porPessoa.get(p).push(x);
+  }
+  const grupos = [...porPessoa].map(([pessoa, itens]) => ({ pessoa, itens, subtotal: r2(soma(itens, (x) => num(x.valor))) }))
+    .sort((a, b) => (a.pessoa === SEM_PESSOA) - (b.pessoa === SEM_PESSOA) || a.pessoa.localeCompare(b.pessoa, 'pt-BR'));
+  return { grupos, recorrente: r2(soma(grupos, (g) => g.subtotal)), pontuais: { itens: pontuais, total: r2(soma(pontuais, (x) => num(x.valor))) }, outros };
+}
+
+// ---------------- Parcelas: progresso e totais ----------------
+// primeiro_mes = mês da próxima parcela quando a linha foi gravada; quantidade = quantas faltavam; total_parcelas = da compra.
+// Para o mês M: null se já terminou; senão o número da próxima parcela (a de M, ou a de primeiro_mes se ainda não começou),
+// quantas faltam a partir dela, o valor restante, o mês da última e se a próxima é a última.
+export function progressoParcela(p, mes) {
+  const inicio = mesDe(p.primeiro_mes), qtd = num(p.quantidade);
+  const ultimoMes = addMeses(inicio, qtd - 1);
+  if (mes > ultimoMes) return null;
+  const pulo = Math.max(0, difMeses(inicio, mes));
+  const faltam = qtd - pulo;
+  const total = num(p.total_parcelas) || null;
+  return {
+    numero: total ? total - qtd + 1 + pulo : null, total, proximoMes: pulo ? mes : inicio, faltam,
+    restante: r2(num(p.valor_parcela) * faltam), ultimoMes, ultima: faltam === 1,
+  };
+}
+
+// Totais por cartão, por pessoa e geral: parcelas do mês seguinte a M, quanto ainda falta pagar (de M em diante)
+// e quantas terminam nos próximos 3 meses (M, M+1, M+2), com o alívio: no mês seguinte à última, deixa de sair o valor.
+export function totaisParcelas(parcelas, mes) {
+  const prox = addMeses(mes, 1), limite = addMeses(mes, 2);
+  const novo = () => ({ proximoMes: 0, restante: 0, terminam: 0 });
+  const geral = novo(), porCartao = {}, porPessoa = {}, alivio = {};
+  for (const p of parcelas) {
+    const g = progressoParcela(p, mes);
+    if (!g) continue;
+    const alvos = [geral, porCartao[p.cartao || 'Sem cartão'] ||= novo(), porPessoa[(p.pessoa || '').trim() || SEM_PESSOA] ||= novo()];
+    for (const t of alvos) {
+      t.proximoMes = r2(t.proximoMes + parcelaNoMes(p, prox));
+      t.restante = r2(t.restante + g.restante);
+      if (g.ultimoMes <= limite) t.terminam++;
+    }
+    if (g.ultimoMes <= limite) { const m = addMeses(g.ultimoMes, 1); alivio[m] = r2((alivio[m] || 0) + num(p.valor_parcela)); }
+  }
+  return { geral, porCartao, porPessoa, alivio: Object.entries(alivio).sort().map(([m, valor]) => ({ mes: m, valor })) };
+}

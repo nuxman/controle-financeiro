@@ -23,7 +23,7 @@ Compras no crédito contam no mês em que você compra (não quando a fatura che
 
 ### 1. Supabase (projeto separado do app de remédios)
 1. Em supabase.com, crie um **novo projeto** só para este app. Assim, um problema num app não expõe os dados do outro.
-2. **SQL Editor** → cole e rode `supabase/schema.sql` e depois `supabase/002_evolucao.sql` (importação de PDFs e contas em outra moeda; pode rodar de novo sem erro). Para importar extrato CSV, rode também `supabase/007_extrato.sql` (depois da 003, 005 e 006).
+2. **SQL Editor** → cole e rode `supabase/schema.sql` e depois `supabase/002_evolucao.sql` (importação de PDFs e contas em outra moeda; pode rodar de novo sem erro). Para importar extrato CSV, rode também `supabase/007_extrato.sql` (depois da 003, 005 e 006). Para conta do lançamento, pessoa e progresso das parcelas (1.10.0), rode `supabase/008_pessoas_parcelas_conta.sql` (depois da 007) **antes** de publicar o app 1.10.0 (o lançamento rápido "3x" e as mensagens coladas já gravam `total_parcelas`) e o bloco "Conta, pessoa e progresso" do `verificar_seguranca.sql` (tudo `true`).
    Para lançar pelo WhatsApp, rode também `supabase/003_whatsapp.sql` (veja [Lançar pelo WhatsApp](#lançar-pelo-whatsapp)).
 3. Rode `supabase/verificar_seguranca.sql`. Todas as linhas devem mostrar `rls = true`, `rls_forcado = true`, `policies = 1`, `anon_pode_ler = false` e `trava_dono = true`.
 4. **Authentication → Sign In / Providers → Email:** desligue **"Allow new users to sign up"**.
@@ -226,6 +226,21 @@ n de 2 a 48, X = total) vira uma linha em **parcelas** a partir do mês da compr
    Resultado em **Edge Functions → sms → Logs** (`sms_gravado`, `sms_repetido`, `formato_desconhecido`, `token_invalido`...).
 - A hora da mensagem é de Brasília; a data gravada é a de Porto Velho. Compra com data mais de 1 dia no futuro ou 90 no passado é ignorada.
 - Duas compras idênticas (cartão, valor, estabelecimento) no mesmo minuto contam como uma só.
+- **1.10.0:** rode a `008_pessoas_parcelas_conta.sql` **antes** de publicar a função de novo (a parcelada passa a gravar `total_parcelas`).
+  Depois de mexer em `js/sms.js` ou `js/calc.js`, rode `npm run copiar-calc` (copia para `supabase/functions/_shared/`; um teste confere).
+
+### Colar mensagens (aba Lançar)
+Sem o MacroDroid, ou para compras que ele perdeu: copie uma ou várias mensagens do Bradesco Cartões no app Mensagens e cole em
+**Lançar → Colar mensagens do banco**. O parser é o mesmo da função `sms` (`js/sms.js`): mesma data, mesmo hash. A revisão mostra
+data, loja, valor, parcelas e categoria; avisos de limite e textos desconhecidos são ignorados, e a compra que já tem `sms_hash`
+gravado aparece como "já registrada". A gravação é feita como você (RLS), sem passar pela Edge Function.
+Na importação da fatura, compras que batem com uma mensagem (mesmo final do cartão e valor, data a até 1 dia) aparecem como
+"já lançada pelas mensagens" e não são gravadas de novo.
+
+## Conta, pessoa e parcelas (1.10.0)
+- **Conta:** débito, Pix e dinheiro podem dizer de qual conta-corrente saiu o dinheiro (a última usada fica lembrada no navegador). O extrato do Bradesco grava a conta escolhida na revisão. Em Cadastros → Contas, "esperado hoje" = saldo informado − saídas lançadas nessa conta depois da data do saldo (só informativo).
+- **Pessoa:** contas fixas e parcelas podem ter uma pessoa (texto livre, até 30 caracteres). A lista de contas fixas sai agrupada por pessoa, com subtotal, total mensal recorrente (e % da renda recorrente) e os pontuais do mês à parte.
+- **Parcelas:** com o total de parcelas da compra (preenchido pelas mensagens, faturas e "3x"; opcional no cadastro), cada linha mostra "próxima 3/6 em jan/27 · faltam 4 · termina abr/27". No fim, totais por cartão, por pessoa e geral, e quanto deixa de sair nos próximos meses.
 
 ## Versão
 A versão aparece no rodapé do app. A cada mudança publicada, aumente o número em `js/versao.js` **e** em `versao.json` (o teste `tests/versao.test.mjs` confere que são iguais): MENOR para funcionalidade nova, CORREÇÃO para conserto.

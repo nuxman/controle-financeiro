@@ -75,7 +75,7 @@ test('caso 1: todas as compras antes do início → a fatura inteira vira compro
   assert.equal(p.compromisso.valor, 1616.10);
   assert.equal(p.compromisso.mes, '2026-12-01');
   // parcelas futuras continuam valendo, a partir do mês seguinte (a deste mês está no compromisso)
-  assert.deepEqual(por(p, /ROUPAS/).parcelaNova, { descricao: 'LOJA DE ROUPAS EXEMPLO', categoria: 'Compras', cartao: 'Bradesco final 1111', valor_parcela: 120, primeiro_mes: '2027-01-01', quantidade: 7 });
+  assert.deepEqual(por(p, /ROUPAS/).parcelaNova, { descricao: 'LOJA DE ROUPAS EXEMPLO', categoria: 'Compras', cartao: 'Bradesco final 1111', valor_parcela: 120, primeiro_mes: '2027-01-01', quantidade: 7, total_parcelas: 10 }); // (03/10)
   assert.equal(por(p, /ELETRONICOS/).parcelaNova.quantidade, 11);
 });
 
@@ -103,7 +103,7 @@ test('caso 3: todas as compras a partir do início → nenhum compromisso', () =
   assert.equal(p.compromisso, null);
   assert.ok(p.linhas.every((l) => l.acao !== 'na_fatura'));
   assert.equal(por(p, /Ajuste/).acao, 'credito');
-  assert.deepEqual(por(p, /Loja Imaginaria/).parcelaNova, { descricao: 'Loja Imaginaria', categoria: 'Compras', cartao: 'Nubank final 4444', valor_parcela: 500, primeiro_mes: '2026-12-01', quantidade: 3 });
+  assert.deepEqual(por(p, /Loja Imaginaria/).parcelaNova, { descricao: 'Loja Imaginaria', categoria: 'Compras', cartao: 'Nubank final 4444', valor_parcela: 500, primeiro_mes: '2026-12-01', quantidade: 3, total_parcelas: 3 }); // Parcela 1/3
   assert.equal(por(p, /Curso/).acao, 'parcela'); // 18 nov, 2/6 em dez: compra no máximo em nov
   assert.equal(por(p, /Curso/).parcelaNova.quantidade, 5);
 });
@@ -163,4 +163,34 @@ test('linhas a partir de itens do pdf.js (agrupa por y, junta por x)', () => {
   const l = linhasDeItens([it('55,90', 500, 700, 25), it('15 NOV', 40, 700.5, 30), it('NETFLIX', 120, 700, 35), it('.COM', 155, 700, 20), it('Topo', 40, 800, 20)]);
   assert.equal(l[0].texto, 'Topo');
   assert.equal(l[1].texto, '15 NOV  NETFLIX.COM  55,90');
+});
+
+// ---------- 1.10.0: casamento com as mensagens do banco e total de parcelas ----------
+test('fatura: compra já lançada pelas mensagens (sms, mesmo final, valor e data ±1 dia) não grava de novo', () => {
+  const sms = { id: 's1', origem: 'sms', cartao_final: '1111', data: '2026-11-16', valor: 55.9, descricao: 'Netflix.com' };
+  const outroCartao = { id: 's2', origem: 'sms', cartao_final: '2222', data: '2026-11-15', valor: 55.9 };
+  const nf = por(planoFatura(bradesco(), dados({ lancamentos: [outroCartao, sms] })), /NETFLIX/);
+  assert.equal(nf.jaSms, true);
+  assert.equal(nf.duplicata.id, 's1'); // o do cartão certo, não o primeiro da lista
+  assert.equal(nf.manter, 'meu');      // gravarFatura não grava duplicata com manter 'meu'
+  // 3 dias de diferença: não casa (nem como sms, nem no casamento genérico de até 2 dias).
+  assert.equal(por(planoFatura(bradesco(), dados({ lancamentos: [{ ...sms, data: '2026-11-18' }] })), /NETFLIX/).duplicata, null);
+});
+
+test('fatura: parcelada já lançada pelas mensagens (primeiro_mes = mês da compra) não cria nova parcela', () => {
+  const sms = { id: 'p1', origem: 'sms', cartao_final: '2222', valor_parcela: 300, primeiro_mes: '2026-11-01', quantidade: 12, total_parcelas: 12, cartao: 'crédito' };
+  const el = por(planoFatura(bradesco(), dados({ parcelas: [sms] })), /ELETRONICOS/);
+  assert.equal(el.jaSms.id, 'p1');
+  assert.equal(el.parcelaNova, undefined);
+  assert.equal(el.parcelaExistente, null);
+});
+
+test('fatura: total_parcelas vem de "( 01/12 )" (Bradesco, com espaços) e de "Parcela 2/6" (Nubank)', () => {
+  const t = fx('fatura-bradesco-ficticia.txt').replace('(01/12)', '( 01/12 )');
+  const el = por(planoFatura(lerFaturaBradesco(linhasDeTexto(t)), dados()), /ELETRONICOS/);
+  assert.equal(el.descricao, 'ELETRONICOS FAKE LTDA');
+  assert.equal(el.parcelaNova.total_parcelas, 12);
+  const curso = por(planoFatura(lerFaturaNubank(linhasDeTexto(fx('fatura-nubank-ficticia.txt'))), dados()), /Curso/);
+  assert.equal(curso.parcelaNova.total_parcelas, 6);
+  assert.equal(curso.parcelaNova.quantidade, 5);
 });

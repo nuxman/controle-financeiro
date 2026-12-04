@@ -18,10 +18,10 @@ const PARCELADA1 = 'BRADESCO CARTOES: COMPRA APROVADA NO CARTAO FINAL 0000 EM 29
 const parcelada = (n, valor = '120,00', data = '01/12/2026') =>
   `BRADESCO CARTOES: COMPRA APROVADA NO CARTAO FINAL 0000 EM ${data} 10:00 NO VALOR DE R$ ${valor} EM ${n} LOJA FICTICIA  CIDADE.`;
 
-// ---------- PostgREST falso: colunas reais (schema + 002 + 003 + 005 + 006), índice (user_id, sms_hash) ----------
+// ---------- PostgREST falso: colunas reais (schema + 002 + 003 + 005 + 006 + 008), índice (user_id, sms_hash) ----------
 const COLUNAS = {
   lancamentos: new Set(['id', 'user_id', 'data', 'valor', 'categoria', 'descricao', 'meio', 'created_at', 'importacao_id', 'origem', 'wamid', 'cartao_final', 'sms_hash']),
-  parcelas: new Set(['id', 'user_id', 'descricao', 'categoria', 'cartao', 'valor_parcela', 'primeiro_mes', 'quantidade', 'created_at', 'importacao_id', 'origem', 'wamid', 'cartao_final', 'sms_hash']),
+  parcelas: new Set(['id', 'user_id', 'descricao', 'categoria', 'cartao', 'valor_parcela', 'primeiro_mes', 'quantidade', 'created_at', 'importacao_id', 'origem', 'wamid', 'cartao_final', 'sms_hash', 'pessoa', 'total_parcelas']),
   sms_dispositivos: new Set(['id', 'user_id', 'nome', 'token_hash', 'created_at', 'ultimo_uso', 'revogado_em', 'janela_inicio', 'usos_janela']),
 };
 
@@ -200,6 +200,7 @@ test('parcelada: grava em parcelas (2 x 110,00 a partir de 2026-11), não em lan
   assert.equal(p.cartao, 'crédito');
   assert.equal(p.valor_parcela, 110);
   assert.equal(p.quantidade, 2);
+  assert.equal(p.total_parcelas, 2); // 008: total da compra, para "1/2"
   assert.equal(p.primeiro_mes, '2026-11-01');
   assert.equal(p.origem, 'sms');
   assert.equal(p.cartao_final, '0000');

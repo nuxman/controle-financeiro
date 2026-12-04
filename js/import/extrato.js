@@ -122,9 +122,11 @@ export function totaisPorClasse(linhas) {
 
 // Linhas → o que vai para o banco. Lançamento: linhas marcadas. "Compromisso mensal" substitui o lançamento
 // e cria um compromisso recorrente a partir do mês seguinte (se ainda não houver um com a mesma descrição).
-export function registrosExtrato(plano, compromissos = []) {
+// contaId: conta-corrente escolhida na revisão (vai em conta_id; sem ela, a coluna nem é enviada).
+export function registrosExtrato(plano, compromissos = [], contaId = null) {
   const lancamentos = plano.linhas.filter((l) => l.marcado && !l.compromisso && podeMarcar(l)).map((l) => ({
     data: l.data, valor: Math.abs(l.valor), descricao: l.descricao.slice(0, 80), categoria: l.categoria, meio: l.meio, extrato_chave: l.chave,
+    ...(contaId ? { conta_id: contaId } : {}),
   }));
   const existe = (desc) => compromissos.some((c) => c.recorrente && normal(c.descricao) === normal(desc) && !c.fim);
   const novos = plano.linhas.filter((l) => l.compromisso && l.valor < 0 && !existe(l.descricao)).map((l) => ({
@@ -132,3 +134,6 @@ export function registrosExtrato(plano, compromissos = []) {
   }));
   return { lancamentos, compromissos: novos };
 }
+
+// Conta pré-selecionada na revisão do extrato: a conta-corrente com "Bradesco" no nome (ou nenhuma).
+export const contaBradesco = (contas = []) => contas.find((c) => c.tipo === 'corrente' && /BRADESCO/.test(normal(c.nome)))?.id || null;

@@ -47,3 +47,18 @@ export function gravarExtrato(db, ex, registros, hash) {
     if (registros.compromissos.length) await db.inserir('compromissos', registros.compromissos.map((c) => ({ ...c, importacao_id: id })));
   }, async () => {});
 }
+
+// Mensagens coladas: cada compra marcada vai para lancamentos (à vista) ou parcelas (parcelada), como o usuário logado (RLS).
+// Uma por vez: 23505 (sms_hash já existe, ex.: a função sms gravou no meio tempo) conta como "já registrada", sem erro.
+export async function gravarMensagens(db, itens) {
+  if (gravando) throw new Error('Já existe uma gravação em andamento. Aguarde.');
+  gravando = true;
+  const r = { gravadas: 0, jaRegistradas: 0 };
+  try {
+    for (const i of itens.filter((x) => x.marcado && x.status === 'ok')) {
+      try { await db.inserir(i.tabela, i.linha); r.gravadas++; }
+      catch (e) { if (e.code === '23505') r.jaRegistradas++; else throw e; }
+    }
+  } finally { gravando = false; }
+  return r;
+}

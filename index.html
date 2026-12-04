@@ -100,10 +100,22 @@
                 </select>
               </label>
               <label>Data <input type="date" name="data" required></label>
+              <label id="campo-conta">Conta <select name="conta"></select></label>
             </div>
             <p class="nota" id="previa"></p>
             <button type="submit">Registrar</button>
           </form>
+        </div>
+        <div class="card">
+          <h2>Colar mensagens do banco</h2>
+          <p class="nota">Copie uma ou várias mensagens do Bradesco Cartões no app Mensagens e cole aqui (podem vir juntas, com a data e a hora do app no meio). O texto é lido aqui no navegador; só as compras que você confirmar são gravadas.</p>
+          <form id="form-colar">
+            <label>Mensagens
+              <textarea name="texto" rows="5" maxlength="100000" required autocomplete="off" placeholder="BRADESCO CARTOES: COMPRA APROVADA NO CARTAO FINAL ..."></textarea>
+            </label>
+            <button type="submit">Ler mensagens</button>
+          </form>
+          <div id="revisao-colar"></div>
         </div>
       </section>
 
@@ -191,6 +203,7 @@
           <div id="sms-token" hidden></div>
           <ul class="lista" id="sms-lista"></ul>
         </div>
+        <datalist id="pessoas"></datalist>
         <div id="cadastros"></div>
       </section>
     </div>

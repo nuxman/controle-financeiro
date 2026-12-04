@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { decodificar, ehExtratoBradesco, lerExtratoBradesco, classificarLinha, planoExtrato, registrosExtrato, totaisPorClasse, chaveExtrato, RE_CHAVE } from '../js/import/extrato.js';
+import { decodificar, ehExtratoBradesco, lerExtratoBradesco, classificarLinha, planoExtrato, registrosExtrato, totaisPorClasse, chaveExtrato, RE_CHAVE, contaBradesco } from '../js/import/extrato.js';
 import { gravarExtrato } from '../js/import/gravar.js';
 
 // Fixtures fictícias guardadas em UTF-8 (o .gitignore barra *.csv); aqui viram o formato real: Latin-1 e quebras só CR.
@@ -147,3 +147,35 @@ function dbFalso() {
     apagar: async (tab, id) => { t[tab] = t[tab].filter((x) => x.id !== id); },
   };
 }
+
+// ---------- 1.10.0: conta de onde saiu o dinheiro ----------
+const CONTA = 'cccccccc-0000-0000-0000-000000000001', CONTA_OUTRO = 'cccccccc-0000-0000-0000-000000000002';
+
+test('extrato: conta_id em todos os gastos; pré-seleção pela conta-corrente "Bradesco"', () => {
+  const contas = [{ id: 'x', tipo: 'reserva', nome: 'Bradesco poupança' }, { id: CONTA, tipo: 'corrente', nome: 'Conta bradesco' }];
+  assert.equal(contaBradesco(contas), CONTA);
+  assert.equal(contaBradesco([{ id: 'y', tipo: 'corrente', nome: 'Nubank' }]), null);
+  const r = registrosExtrato(planoExtrato(lerExtratoBradesco(nov), dados()), [], CONTA);
+  assert.ok(r.lancamentos.length && r.lancamentos.every((l) => l.conta_id === CONTA));
+  assert.ok(registrosExtrato(planoExtrato(lerExtratoBradesco(nov), dados())).lancamentos.every((l) => !('conta_id' in l)));
+});
+
+test('extrato: conta de outro usuário é recusada pelo banco e a importação é desfeita', async () => {
+  // Banco falso no papel do gatilho conta_do_dono (008): conta_id tem de ser de uma conta do mesmo usuário (Ana).
+  const t = { importacoes: [], lancamentos: [], compromissos: [], contas: [{ id: CONTA, user_id: 'ana' }, { id: CONTA_OUTRO, user_id: 'bruno' }] };
+  let n = 0;
+  const db = {
+    listar: async (tab) => t[tab].map((x) => ({ ...x })),
+    inserir: async (tab, l) => {
+      const ls = [].concat(l).map((x) => ({ id: 'id' + ++n, user_id: 'ana', ...x }));
+      if (ls.some((x) => x.conta_id && !t.contas.some((k) => k.id === x.conta_id && k.user_id === x.user_id))) throw new Error('conta_id não pertence ao usuário');
+      t[tab].push(...ls); return ls;
+    },
+    apagar: async (tab, id) => { t[tab] = t[tab].filter((x) => x.id !== id); },
+  };
+  const ex = lerExtratoBradesco(nov);
+  await assert.rejects(gravarExtrato(db, ex, registrosExtrato(planoExtrato(ex, dados()), [], CONTA_OUTRO), 'c'.repeat(64)), /não pertence/);
+  assert.equal(t.importacoes.length + t.lancamentos.length, 0);
+  await gravarExtrato(db, ex, registrosExtrato(planoExtrato(ex, dados()), [], CONTA), 'c'.repeat(64));
+  assert.ok(t.lancamentos.length > 0 && t.lancamentos.every((l) => l.conta_id === CONTA));
+});

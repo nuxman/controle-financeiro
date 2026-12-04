@@ -37,9 +37,9 @@ function lerItem(texto, vencimento) {
   return { data, partes: partes.slice(0, -1), valor: valorBR(ultimo) };
 }
 
-// Separa "(03/10)" (Bradesco) ou "Parcela 3/10" (Nubank) da descrição. A parcela pode vir
+// Separa "(03/10)" ou "( 03/10 )" (Bradesco) ou "Parcela 3/10" (Nubank) da descrição. A parcela pode vir
 // colada na descrição ou numa coluna própria; as outras colunas (cidade, valor em US$) são descartadas.
-const RE_PARCELA = /\s*(?:\((\d{1,2})\/(\d{1,2})\)|-?\s*\bPARCELA (\d{1,2})\/(\d{1,2}))/i;
+const RE_PARCELA = /\s*(?:\(\s*(\d{1,2})\s*\/\s*(\d{1,2})\s*\)|-?\s*\bPARCELA (\d{1,2})\/(\d{1,2}))/i;
 function separarParcela(partes) {
   const desc = partes[0] || '';
   const m = partes.map((p) => p.match(RE_PARCELA)).find(Boolean);
@@ -123,6 +123,8 @@ const chave = (s) => normal(s || '').replace(/\s+/g, ' ').trim();
 // "Bradesco final 1111", "nubank 1111" → "1111". Sem 4 dígitos no fim, compara o texto todo.
 const finalCartao = (s) => (chave(s).match(/(\d{4})\D*$/) || [, chave(s)])[1];
 const ultimoMes = (p) => addMeses(mesDe(p.primeiro_mes), Number(p.quantidade) - 1);
+// Já lançada pelas mensagens do banco (função sms ou colar mensagens): mesmo final de cartão e valor, data a até 1 dia.
+const doSms = (x) => x.origem === 'sms' && x.cartao_final;
 
 export function planoFatura(f, d) {
   const inicio = d.config?.mes_inicio ? mesDe(d.config.mes_inicio) : '0000-00';
@@ -145,16 +147,22 @@ export function planoFatura(f, d) {
         finalCartao(p.cartao) === finalCartao(it.cartao) && ultimoMes(p) === fim);
       const ex = cands.find((p) => chave(p.descricao) === chave(it.descricao)) || cands[0];
       if (ex) { usados.add(ex.id); l.parcelaExistente = ex.id; }
+      // Parcelada vinda das mensagens: primeiro_mes = mês da compra. Já está cadastrada: nada a criar nem atualizar.
+      const sms = l.acao === 'parcela' && !ex && (d.parcelas || []).find((p) => doSms(p) && !usados.has(p.id) && p.cartao_final === finalCartao(it.cartao) &&
+        Math.abs(Number(p.valor_parcela) - it.valor) <= 0.01 && mesDe(p.primeiro_mes) === mesCompra);
+      if (sms) { usados.add(sms.id); l.jaSms = sms; }
       const desde = l.acao === 'parcela' ? 0 : 1; // compra nova: a parcela deste mês também é parcela
       const qtd = l.restantes + 1 - desde;
-      if (qtd > 0) l.parcelaNova = { descricao: it.descricao, categoria: l.categoria, cartao: it.cartao.slice(0, 30), valor_parcela: it.valor, primeiro_mes: addMeses(venc, desde) + '-01', quantidade: Math.min(48, qtd) };
+      const total = it.parcela.n <= 48 && it.parcela.n >= qtd ? it.parcela.n : null; // "( 02/06 )" / "Parcela 2/6" → 6
+      if (qtd > 0 && !l.jaSms) l.parcelaNova = { descricao: it.descricao, categoria: l.categoria, cartao: it.cartao.slice(0, 30), valor_parcela: it.valor, primeiro_mes: addMeses(venc, desde) + '-01', quantidade: Math.min(48, qtd), ...(total ? { total_parcelas: total } : {}) };
       // sem parcelaNova e com existente: era a última e já entrou na fatura, a cadastrada sai
     } else if (!comFatura) l.acao = 'ignorar';
     else if (antiga) l.acao = 'na_fatura'; // compra ou estorno antes do início: abate do que se paga na fatura
     else if (it.valor > 0) {
       l.acao = 'lancamento';
-      const dup = existentes.find((m) => !usados.has(m.id) && Math.abs(Number(m.valor) - it.valor) <= 0.01 && dias(m.data, it.data) <= 2);
-      if (dup) { usados.add(dup.id); l.duplicata = dup; l.manter = 'meu'; }
+      const sms = existentes.find((m) => doSms(m) && !usados.has(m.id) && m.cartao_final === finalCartao(it.cartao) && Math.abs(Number(m.valor) - it.valor) <= 0.01 && dias(m.data, it.data) <= 1);
+      const dup = sms || existentes.find((m) => !usados.has(m.id) && Math.abs(Number(m.valor) - it.valor) <= 0.01 && dias(m.data, it.data) <= 2);
+      if (dup) { usados.add(dup.id); l.duplicata = dup; l.manter = 'meu'; l.jaSms = !!sms; }
     } else l.acao = 'credito';
     return l;
   });
