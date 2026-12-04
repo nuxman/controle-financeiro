@@ -381,7 +381,7 @@ function renderCadastros() {
     if (cfg.tabela === 'descontos_folha' && dados.descontos_folha === null)
       return h('div', { class: 'card' }, h('h2', {}, cfg.titulo), h('p', { class: 'alerta' }, 'Rode supabase/009_descontos_folha.sql no SQL Editor para cadastrar os descontos em folha.'));
     return h('div', { class: 'card' },
-      h('h2', {}, cfg.titulo), h('p', { class: 'nota' }, cfg.ajuda), cfg.aviso ? h('p', { class: 'alerta' }, cfg.aviso) : null,
+      h('h2', {}, cfg.titulo), h('p', { class: 'nota' }, cfg.ajuda), cfg.aviso ? h('p', { class: 'nota' }, cfg.aviso) : null,
       cfg.tabela === 'contas' && itens.some((x) => x.moeda && x.moeda !== 'BRL') ? h('button', { type: 'button', class: 'sec', onclick: atualizarCotacoes }, 'Atualizar cotação (dólar e bitcoin)') : null,
       cfg.quadros && itens.length ? cfg.quadros(itens, (x) => itemCadastro(cfg, form, x))
         : h('ul', { class: 'lista' }, !itens.length ? h('li', { class: 'nota' }, 'Nada cadastrado.')
