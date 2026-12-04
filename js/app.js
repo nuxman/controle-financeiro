@@ -315,7 +315,7 @@ const CADASTROS = [
     editar: true, lista: (itens, item) => listaCompromissos(itens, item) },
   { tabela: 'parcelas', titulo: 'Parcelas em andamento', ajuda: 'Informe o mês da próxima parcela e quantas ainda faltam. O total de parcelas da compra (opcional) mostra o progresso, como "3/6".',
     campos: [['descricao', 'Descrição', 'text'], ['categoria', 'Categoria', c.CATEGORIAS], ['cartao', 'Cartão', 'text'], ['pessoa', 'Pessoa', 'pessoa'], ['valor_parcela', 'Valor da parcela (R$)', 'money'], ['primeiro_mes', 'Próxima parcela em', 'month'], ['quantidade', 'Faltam', 'int'], ['total_parcelas', 'Total de parcelas', 'int?']],
-    linha: (x) => linhaParcela(x), editar: true, lista: (itens, item) => listaParcelas(itens, item) },
+    linha: (x) => linhaParcela(x), editar: true, quadros: (itens, item) => quadrosParcelas(itens, item) },
   { tabela: 'limites', titulo: 'Referência de gasto por categoria', ajuda: 'Opcional. Usado só para mostrar quanto da referência você já usou.',
     campos: [['categoria', 'Categoria', c.CATEGORIAS], ['limite_mensal', 'Valor mensal (R$)', 'money']],
     linha: (x) => [x.categoria, c.brl(x.limite_mensal)] },
@@ -371,8 +371,9 @@ function renderCadastros() {
     return h('div', { class: 'card' },
       h('h2', {}, cfg.titulo), h('p', { class: 'nota' }, cfg.ajuda),
       cfg.tabela === 'contas' && itens.some((x) => x.moeda && x.moeda !== 'BRL') ? h('button', { type: 'button', class: 'sec', onclick: atualizarCotacoes }, 'Atualizar cotação (dólar e bitcoin)') : null,
-      h('ul', { class: 'lista' }, !itens.length ? h('li', { class: 'nota' }, 'Nada cadastrado.')
-        : cfg.lista ? cfg.lista(itens, (x) => itemCadastro(cfg, form, x)) : itens.map((x) => itemCadastro(cfg, form, x))),
+      cfg.quadros && itens.length ? cfg.quadros(itens, (x) => itemCadastro(cfg, form, x))
+        : h('ul', { class: 'lista' }, !itens.length ? h('li', { class: 'nota' }, 'Nada cadastrado.')
+          : cfg.lista ? cfg.lista(itens, (x) => itemCadastro(cfg, form, x)) : itens.map((x) => itemCadastro(cfg, form, x))),
       h('details', {}, h('summary', {}, 'Adicionar'), form));
   }));
 }
@@ -407,32 +408,38 @@ function listaCompromissos(itens, item) {
   return out;
 }
 
-// "Loja · Bradesco 0000 · 6x de R$ 416,66 · próxima 3/6 em jan/27 · faltam 4 (R$ 1.666,64) · termina abr/27"
+// A pessoa fica no título do quadro. "Loja · Bradesco 0000 · 6x de R$ 416,66 · próxima 3/6 em jan/27 · faltam 4 (R$ 1.666,64) · termina abr/27"
 function linhaParcela(x) {
   const g = c.progressoParcela(x, mesAtual());
-  const ini = [x.descricao, x.cartao, x.pessoa].filter(Boolean).join(' · ');
+  const ini = [x.descricao, x.cartao].filter(Boolean).join(' · ');
   if (!g) return [`${ini} · terminada`, c.brl(x.valor_parcela)];
   const desc = h('span', {}, `${ini} · ${g.total ? g.total + 'x' : 'parcela'} de ${c.brl(x.valor_parcela)} · próxima ${g.numero ? g.numero + '/' + g.total + ' ' : ''}em ${c.nomeMes(g.proximoMes)}` +
     ` · faltam ${g.faltam} (${c.brl(g.restante)}) · termina ${c.nomeMes(g.ultimoMes)}`, g.ultima ? h('span', { class: 'ultima' }, ' · última parcela') : null);
   return [desc, c.brl(x.valor_parcela)];
 }
 
-// Parcelas: só as que não terminaram; totais por cartão, por pessoa e geral; alívio nos próximos meses.
-function listaParcelas(itens, item) {
+// Parcelas: só as que não terminaram; um quadro por pessoa (alfabética, "Sem pessoa" por último), agrupado por cartão
+// e ordenado pela que termina primeiro; rodapé com os totais da pessoa; no fim, o total geral.
+function quadrosParcelas(itens, item) {
   const mes = mesAtual();
   const ativas = itens.filter((x) => c.progressoParcela(x, mes));
-  if (!ativas.length) return [h('li', { class: 'nota' }, 'Nenhuma parcela em andamento.')];
-  const t = c.totaisParcelas(ativas, mes);
+  if (!ativas.length) return h('ul', { class: 'lista' }, h('li', { class: 'nota' }, 'Nenhuma parcela em andamento.'));
   const prox = c.nomeMes(c.addMeses(mes, 1));
-  const resumo = (nome, x) => linhaTotal(`${nome} · parcelas de ${prox}: ${c.brl(x.proximoMes)} · terminam nos próximos 3 meses: ${x.terminam}`, `falta ${c.brl(x.restante)}`);
-  const out = ativas.map(item);
-  out.push(linhaTotal('Totais', null, 'grupo'));
-  const cartoes = Object.entries(t.porCartao), pessoas = Object.entries(t.porPessoa);
-  if (cartoes.length > 1) out.push(...cartoes.map(([k, x]) => resumo(k, x)));
-  if (pessoas.length > 1) out.push(...pessoas.map(([k, x]) => resumo(k, x)));
-  out.push(resumo('Geral', t.geral));
-  out.push(...t.alivio.map((a) => h('li', { class: 'nota' }, `Em ${c.nomeMes(a.mes)} deixam de sair ${c.brl(a.valor)}.`)));
-  return out;
+  const ultimo = (x) => c.progressoParcela(x, mes).ultimoMes;
+  // Mesmas chaves de c.totaisParcelas (pessoa com trim, cartão sem), para achar o subtotal do cartão.
+  const agrupar = (lista, chave) => lista.reduce((m, x) => { (m[chave(x)] ||= []).push(x); return m; }, {});
+  const ordem = (vazio) => ([a], [b]) => (a === vazio) - (b === vazio) || a.localeCompare(b, 'pt-BR');
+  const rodape = (nome, t) => [
+    linhaTotal(`${nome} · parcelas de ${prox}: ${c.brl(t.geral.proximoMes)} · terminam nos próximos 3 meses: ${t.geral.terminam}`, `falta ${c.brl(t.geral.restante)}`),
+    ...t.alivio.map((a) => h('li', { class: 'nota' }, `Em ${c.nomeMes(a.mes)} deixam de sair ${c.brl(a.valor)}.`))];
+  const quadros = Object.entries(agrupar(ativas, (x) => (x.pessoa || '').trim() || c.SEM_PESSOA)).sort(ordem(c.SEM_PESSOA)).map(([pessoa, doPessoa]) => {
+    const t = c.totaisParcelas(doPessoa, mes);
+    const linhas = Object.entries(agrupar(doPessoa, (x) => x.cartao || 'Sem cartão')).sort(ordem('Sem cartão')).flatMap(([cartao, xs]) => [
+      linhaTotal(`${cartao} · ${prox}`, c.brl(t.porCartao[cartao].proximoMes), 'grupo'),
+      ...xs.sort((a, b) => ultimo(a).localeCompare(ultimo(b))).map(item)]);
+    return h('div', { class: 'card' }, h('h3', {}, `Parcelas · ${pessoa}`), h('ul', { class: 'lista' }, ...linhas, ...rodape('Total', t)));
+  });
+  return [...quadros, h('ul', { class: 'lista' }, ...rodape('Total geral', c.totaisParcelas(ativas, mes)))];
 }
 
 // Valida e completa uma conta antes de gravar. Devolve a mensagem de erro, ou nada.
