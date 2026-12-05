@@ -154,3 +154,23 @@ select
      and has_table_privilege('authenticated', 'public.descontos_folha', 'update') and has_table_privilege('authenticated', 'public.descontos_folha', 'delete')) as app_acesso,
   not has_table_privilege('anon', 'public.descontos_folha', 'select,insert,update,delete')              as anon_sem_acesso,
   not has_table_privilege('service_role', 'public.descontos_folha', 'select,insert,update,delete')      as service_role_sem_acesso;
+
+-- Pessoa padrão por cartão (rode depois do 010_pessoa_cartao.sql). Esperado: todas as colunas "true".
+-- cartoes_pessoa também aparece na 1ª consulta, com policies = 1 e trava_dono = true.
+select
+  (select count(*) = 1 from information_schema.columns where table_schema = 'public' and table_name = 'lancamentos' and column_name = 'pessoa') as coluna_pessoa_lancamentos,
+  (select count(*) = 3 from pg_constraint where conname in ('lancamentos_pessoa_check', 'receitas_pessoa_check', 'config_pessoa_foco_check')) as regras_pessoa,
+  (select count(*) = 1 from information_schema.columns where table_schema = 'public' and table_name = 'receitas' and column_name = 'pessoa') as coluna_pessoa_receitas,
+  (select count(*) = 1 from information_schema.columns where table_schema = 'public' and table_name = 'config' and column_name = 'pessoa_foco') as coluna_pessoa_foco,
+  (select relrowsecurity and relforcerowsecurity from pg_class where oid = 'public.cartoes_pessoa'::regclass) as rls_forcado,
+  (select count(*) = 1 from pg_policies where schemaname = 'public' and tablename = 'cartoes_pessoa')   as uma_policy,
+  exists (select 1 from pg_trigger where tgrelid = 'public.cartoes_pessoa'::regclass and tgname = 'trava_dono') as trava_dono,
+  (select count(*) = 2 from pg_trigger where tgname = 'pessoa_do_cartao'
+     and tgrelid in ('public.lancamentos'::regclass, 'public.parcelas'::regclass))                       as gatilhos_insert,
+  (select not prosecdef from pg_proc where oid = 'public.pessoa_do_cartao()'::regprocedure)            as gatilho_security_invoker,
+  (has_table_privilege('authenticated', 'public.cartoes_pessoa', 'select') and has_table_privilege('authenticated', 'public.cartoes_pessoa', 'insert')
+     and has_table_privilege('authenticated', 'public.cartoes_pessoa', 'update') and has_table_privilege('authenticated', 'public.cartoes_pessoa', 'delete')) as app_acesso,
+  (has_column_privilege('authenticated', 'public.lancamentos', 'pessoa', 'insert') and has_column_privilege('authenticated', 'public.lancamentos', 'pessoa', 'update')) as app_pessoa_lancamentos,
+  has_table_privilege('service_role', 'public.cartoes_pessoa', 'select')
+    and not has_table_privilege('service_role', 'public.cartoes_pessoa', 'insert,update,delete')        as funcao_sms_so_le,
+  not has_table_privilege('anon', 'public.cartoes_pessoa', 'select,insert,update,delete')               as anon_sem_acesso;

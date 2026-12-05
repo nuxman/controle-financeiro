@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { linhasDeTexto, linhasDeItens, detectarTipo, valorBR, sha256, dataDoLancamento } from '../js/import/texto.js';
-import { lerFaturaBradesco, lerFaturaNubank, planoFatura } from '../js/import/faturas.js';
+import { lerFaturaBradesco, lerFaturaNubank, planoFatura, gravacoesFatura } from '../js/import/faturas.js';
 
 const fx = (n) => readFileSync(new URL('./fixtures/' + n, import.meta.url), 'utf8');
 const dados = (extra = {}) => ({ config: { mes_inicio: '2026-11-01' }, lancamentos: [], parcelas: [], ...extra });
@@ -193,4 +193,38 @@ test('fatura: total_parcelas vem de "( 01/12 )" (Bradesco, com espaços) e de "P
   const curso = por(planoFatura(lerFaturaNubank(linhasDeTexto(fx('fatura-nubank-ficticia.txt'))), dados()), /Curso/);
   assert.equal(curso.parcelaNova.total_parcelas, 6);
   assert.equal(curso.parcelaNova.quantidade, 5);
+});
+
+// ---------- 1.12.0: pessoa padrão do cartão só na criação ----------
+test('fatura: ficar com a linha importada no lugar do lançamento parecido leva a pessoa do antigo', () => {
+  const antigo = { id: 'a', data: '2026-11-15', valor: 55.9, descricao: 'netflix', pessoa: 'Ana' };
+  const p = planoFatura(bradesco(), dados({ lancamentos: [antigo] }));
+  por(p, /NETFLIX/).manter = 'importado';
+  const g = gravacoesFatura(p);
+  const nf = g.lancamentos.find((l) => /NETFLIX/.test(l.descricao));
+  assert.equal(nf.pessoa, 'Ana');
+  assert.equal(nf.cartao_final, '1111'); // o gatilho da 010 só usaria o final se a pessoa viesse nula
+  assert.deepEqual(g.apagarLancamentos, ['a']);
+  // as outras linhas do lote recebem pessoa null (mesmas chaves): o gatilho aplica o padrão do cartão
+  assert.ok(g.lancamentos.filter((l) => l !== nf).every((l) => l.pessoa === null));
+});
+
+test('fatura: antigo sem pessoa, ou "manter o meu": nada de pessoa vai do app', () => {
+  const antigo = { id: 'a', data: '2026-11-15', valor: 55.9, descricao: 'netflix' };
+  const p = planoFatura(bradesco(), dados({ lancamentos: [antigo] }));
+  por(p, /NETFLIX/).manter = 'importado';
+  assert.ok(gravacoesFatura(p).lancamentos.every((l) => !('pessoa' in l))); // antes da 010 a coluna nem existe
+  const meu = planoFatura(bradesco(), dados({ lancamentos: [{ ...antigo, pessoa: 'Ana' }] })); // manter 'meu' é o padrão
+  const g = gravacoesFatura(meu);
+  assert.ok(!g.lancamentos.some((l) => /NETFLIX/.test(l.descricao)));
+  assert.deepEqual(g.apagarLancamentos, []);
+});
+
+test('fatura: parcela casada é atualizada sem nunca mexer na pessoa', () => {
+  const cadastrada = { id: 'p1', descricao: 'Roupa', primeiro_mes: '2027-01-01', quantidade: 7, valor_parcela: 120, cartao: 'bradesco 1111', pessoa: 'Bia' };
+  const g = gravacoesFatura(planoFatura(bradesco(), dados({ parcelas: [cadastrada] })));
+  const u = g.atualizarParcelas.find((x) => x.id === 'p1');
+  assert.deepEqual(Object.keys(u.campos).sort(), ['primeiro_mes', 'quantidade', 'total_parcelas', 'valor_parcela']);
+  assert.ok(!g.parcelas.some((x) => /ROUPAS/.test(x.descricao))); // não cria outra
+  assert.ok(g.parcelas.every((x) => !('pessoa' in x)));
 });

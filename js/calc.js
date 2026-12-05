@@ -72,6 +72,32 @@ export function parcelaNoMes(p, mes) {
 export const parcelasMes = (parcelas, mes) => r2(soma(parcelas, (p) => parcelaNoMes(p, mes)));
 export const gastosMes = (lancs, mes) => r2(soma(lancs.filter((l) => mesDe(l.data) === mes), (l) => num(l.valor)));
 
+// ---------------- Pessoa foco ("O controle é de:") ----------------
+// Com config.pessoa_foco, só conta item sem pessoa ou da pessoa foco (sem diferença de caixa e espaços).
+// Vale para receitas, compromissos, parcelas e lançamentos. Sem pessoa_foco, nada muda.
+const chavePessoa = (s) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+export const pessoaFoco = (d) => chavePessoa(d.config?.pessoa_foco) || null;
+export const ehDoFoco = (d, x) => { const f = pessoaFoco(d); return !f || !chavePessoa(x.pessoa) || chavePessoa(x.pessoa) === f; };
+export function noFoco(d) {
+  if (!pessoaFoco(d)) return d;
+  const ok = (x) => ehDoFoco(d, x);
+  return { ...d, receitas: d.receitas.filter(ok), compromissos: d.compromissos.filter(ok), parcelas: d.parcelas.filter(ok), lancamentos: d.lancamentos.filter(ok) };
+}
+// O que fica fora do controle no mês M, por pessoa: contas fixas e pontuais do mês mais as parcelas do mês.
+export function foraDoFoco(d, mes) {
+  if (!pessoaFoco(d)) return [];
+  const por = new Map(); // chave sem caixa/espaços → { pessoa (como apareceu primeiro), valor }
+  const add = (x, v) => {
+    if (!v || ehDoFoco(d, x)) return;
+    const k = chavePessoa(x.pessoa);
+    const g = por.get(k) || por.set(k, { pessoa: String(x.pessoa).replace(/\s+/g, ' ').trim(), valor: 0 }).get(k);
+    g.valor = r2(g.valor + v);
+  };
+  for (const x of d.compromissos) add(x, ativoNoMes(x, mes) ? num(x.valor) : 0);
+  for (const p of d.parcelas) add(p, parcelaNoMes(p, mes));
+  return [...por.values()].sort((a, b) => a.pessoa.localeCompare(b.pessoa, 'pt-BR'));
+}
+
 // ---------------- Projeção com saldo acumulado ----------------
 // O app começa num mês (config.mes_inicio) com um saldo inicial em conta (config.saldo_inicial).
 // A partir dele, cada mês soma: receitas − compromissos − parcelas − poupança − gastos.
@@ -88,6 +114,7 @@ export function hojeEfetivo(d, hoje = hojeISO()) {
 }
 
 export function projecao(d, hoje = hojeISO(), mesesFuturos = 12, extras = []) {
+  d = noFoco(d);
   hoje = hojeEfetivo(d, hoje);
   const atual = mesDe(hoje);
   const inicio = d.config?.mes_inicio ? mesDe(d.config.mes_inicio) : atual;
@@ -114,6 +141,7 @@ export function projecao(d, hoje = hojeISO(), mesesFuturos = 12, extras = []) {
 // ---------------- Resumo do mês corrente ----------------
 // d = {contas, receitas, compromissos, parcelas, lancamentos, config}
 export function resumoMes(d, hoje = hojeISO()) {
+  d = noFoco(d);
   hoje = hojeEfetivo(d, hoje);
   const mes = mesDe(hoje);
   const proj = projecao(d, hoje, 12);
@@ -162,6 +190,7 @@ export function simular(d, compra, hoje = hojeISO()) {
 // ---------------- Indicadores de saúde financeira ----------------
 // Referências de mercado, não regras. 'ok' | 'atencao' | 'ruim' | 'sem_dados'
 export function indicadores(d, hoje = hojeISO()) {
+  d = noFoco(d);
   hoje = hojeEfetivo(d, hoje);
   const mes = mesDe(hoje);
   // Indicadores estruturais: média dos PRÓXIMOS 3 meses (mes+1 a mes+3), só receitas e contas recorrentes,

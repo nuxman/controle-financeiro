@@ -9,7 +9,7 @@ export async function gravarImportacao(db, registro, criar, ajustar) {
   if (gravando) throw new Error('Já existe uma gravação em andamento. Aguarde.');
   gravando = true; // antes de qualquer await: duas chamadas simultâneas não passam juntas
   try {
-    // ponytail: lista todas as importações (poucas por usuário); filtrar por hash na URL se crescer.
+    // Simplificação: lista todas as importações (poucas por usuário); filtrar por hash na URL se crescer.
     const ja = await db.listar('importacoes');
     if (ja.some((i) => i.hash === registro.hash)) throw new Error('Este arquivo já foi importado. Nada foi gravado.');
     const [imp] = await db.inserir('importacoes', registro);

@@ -50,6 +50,7 @@
           <span class="rotulo">Situação geral</span>
           <strong id="status-texto">—</strong>
           <p id="status-frase" class="nota"></p>
+          <p id="fora-foco" class="nota" hidden></p>
         </div>
 
         <div class="grade">
@@ -184,9 +185,10 @@
             </div>
             <div class="linha">
               <label>Meu nome como aparece nos Pix <input type="text" name="nome_pix" maxlength="60" autocomplete="off"></label>
+              <label>O controle é de: <input type="text" name="pessoa_foco" maxlength="30" list="pessoas" autocomplete="off"></label>
             </div>
             <button type="button" class="sec" id="usar-correntes">Usar a soma das contas-correntes em reais</button>
-            <p class="nota">Saldo inicial: soma das contas-correntes no dia em que o controle começa (sem reservas e investimentos). Gasto variável previsto: mercado, combustível, lazer etc., usado para projetar os meses futuros. Nome nos Pix: como aparece no extrato depois de "Des:" ou "Rem:"; serve só para reconhecer Pix entre contas suas na importação do extrato (sem ele, nenhum Pix é tratado como transferência própria).</p>
+            <p class="nota">Saldo inicial: soma das contas-correntes no dia em que o controle começa (sem reservas e investimentos). Gasto variável previsto: mercado, combustível, lazer etc., usado para projetar os meses futuros. Nome nos Pix: como aparece no extrato depois de "Des:" ou "Rem:"; serve só para reconhecer Pix entre contas suas na importação do extrato (sem ele, nenhum Pix é tratado como transferência própria). O controle é de: com uma pessoa escolhida, só entram nas contas (disponível, projeção, indicadores, gasto do mês) os itens sem pessoa ou dessa pessoa; os de outras pessoas aparecem à parte. Vazio: tudo conta.</p>
             <button type="submit">Salvar</button>
           </form>
         </div>

@@ -180,3 +180,26 @@ export function planoFatura(f, d) {
     alvos.some((v) => Math.abs(Number(c.valor) - v) <= v * 0.01)) || null;
   return { linhas, compromisso, compromissoExistente: ex ? ex.id : null, possivelManual };
 }
+
+// ---------------- Gravação: o que o plano escreve no banco ----------------
+// Pessoa: o padrão do cartão é aplicado pelo banco SÓ no insert, quando pessoa vem nula (gatilho da 010).
+// Atualização de parcela casada nunca leva pessoa. Trocar a duplicata pela linha da fatura ("importado")
+// apaga o antigo e insere um novo: a pessoa do antigo vai junto.
+// Limite conhecido: null não distingue "nunca teve pessoa" de "você apagou a pessoa"; o antigo sem pessoa recebe o padrão do cartão.
+export function gravacoesFatura(p) {
+  const fim = (s) => { const f = finalCartao(s); return /^\d{4}$/.test(f) ? f : null; };
+  const lancamentos = p.linhas.filter((l) => l.acao === 'lancamento' && !(l.duplicata && l.manter === 'meu'))
+    .map((l) => ({ data: l.data, valor: l.valor, descricao: l.descricao, categoria: l.categoria, meio: 'credito', cartao_final: fim(l.cartao),
+      pessoa: (l.manter === 'importado' && l.duplicata?.pessoa) || null }));
+  // Insert em lote no PostgREST: todas as linhas com as mesmas chaves. Sem nenhuma pessoa, a chave nem vai (antes da 010 a coluna não existe).
+  if (!lancamentos.some((x) => x.pessoa)) for (const x of lancamentos) delete x.pessoa;
+  return {
+    lancamentos,
+    parcelas: p.linhas.filter((l) => l.parcelaNova && !l.parcelaExistente).map((l) => ({ ...l.parcelaNova })),
+    atualizarParcelas: p.linhas.filter((l) => l.parcelaExistente && l.parcelaNova).map((l) => ({ id: l.parcelaExistente,
+      campos: { primeiro_mes: l.parcelaNova.primeiro_mes, quantidade: l.parcelaNova.quantidade, valor_parcela: l.parcelaNova.valor_parcela,
+        ...(l.parcelaNova.total_parcelas ? { total_parcelas: l.parcelaNova.total_parcelas } : {}) } })),
+    apagarParcelas: p.linhas.filter((l) => l.parcelaExistente && !l.parcelaNova).map((l) => l.parcelaExistente),
+    apagarLancamentos: p.linhas.filter((l) => l.duplicata && l.manter === 'importado').map((l) => l.duplicata.id),
+  };
+}

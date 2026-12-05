@@ -35,7 +35,7 @@ export function criarHandler(deps) {
       const u = doUsuario(deps.rest, disp.user_id);
       const agora = deps.agora();
 
-      // ponytail: ler e regravar o contador não é atômico (duas requisições simultâneas podem contar uma a menos).
+      // Limite conhecido: ler e regravar o contador não é atômico (duas requisições simultâneas podem contar uma a menos).
       // Serve para um celular; se precisar de exatidão, trocar por um update ... returning numa função SQL.
       const nova = !disp.janela_inicio || agora.getTime() - Date.parse(disp.janela_inicio) >= 3600000;
       const usos = nova ? 1 : Number(disp.usos_janela || 0) + 1;

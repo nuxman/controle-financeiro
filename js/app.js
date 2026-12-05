@@ -3,7 +3,7 @@ import { criarCliente, validarConfig } from './supa.js';
 import * as c from './calc.js';
 import { lerPdf, MAX_BYTES } from './import/pdf.js';
 import { textoDe, sha256, detectarTipo } from './import/texto.js';
-import { lerFaturaBradesco, lerFaturaNubank, planoFatura } from './import/faturas.js';
+import { lerFaturaBradesco, lerFaturaNubank, planoFatura, gravacoesFatura } from './import/faturas.js';
 import { lerContracheque, analisar, planoContracheque, rendaAntesDepois, ehFimConsignadoAntigo } from './import/contracheque.js';
 import { decodificar, lerExtratoBradesco, planoExtrato, registrosExtrato, totaisPorClasse, podeMarcar, CLASSES, contaBradesco } from './import/extrato.js';
 import { planoMensagens } from './import/mensagens.js';
@@ -87,14 +87,15 @@ $$('.abas button').forEach((b) => b.addEventListener('click', () => {
 async function carregar() {
   $('#erro-config').hidden = true;
   const ok = await seguro(async () => {
-    const [contas, receitas, compromissos, parcelas, lancamentos, config, limites, importacoes, dispositivos, descontos_folha] = await Promise.all([
+    const [contas, receitas, compromissos, parcelas, lancamentos, config, limites, importacoes, dispositivos, descontos_folha, cartoes_pessoa] = await Promise.all([
       db.listar('contas'), db.listar('receitas'), db.listar('compromissos'), db.listar('parcelas'),
       db.listar('lancamentos', 'data.desc'), db.listar('config', 'user_id.asc'), db.listar('limites', 'categoria.asc'),
       db.listar('importacoes').catch(() => null), // null = 002_evolucao.sql ainda não rodou
       db.listar('sms_dispositivos', 'created_at.desc').catch(() => null), // null = 005_sms_cartao.sql ainda não rodou
       db.listar('descontos_folha').catch(() => null), // null = 009_descontos_folha.sql ainda não rodou
+      db.listar('cartoes_pessoa').catch(() => null), // null = 010_pessoa_cartao.sql ainda não rodou
     ]);
-    dados = { contas, receitas, compromissos, parcelas, lancamentos, config: config[0] || null, limites, importacoes: importacoes || [], dispositivos, descontos_folha };
+    dados = { contas, receitas, compromissos, parcelas, lancamentos, config: config[0] || null, limites, importacoes: importacoes || [], dispositivos, descontos_folha, cartoes_pessoa };
     semMigracao = importacoes === null;
     renderTudo();
     return true;
@@ -130,6 +131,9 @@ function renderPainel() {
   frase += negativos.length ? `Meses previstos no vermelho: ${negativos.join(', ')}. ` : 'Nenhum mês dos próximos 12 previsto no vermelho. ';
   if (ruins.length) frase += `Pontos fracos: ${ruins.join('; ')}.`;
   $('#status-frase').textContent = frase;
+  const fora = c.foraDoFoco(dados, r.mes);
+  $('#fora-foco').hidden = !fora.length;
+  $('#fora-foco').textContent = fora.map((f) => `Fora do seu controle: ${f.pessoa} · ${c.brl(f.valor)}/mês`).join(' · ');
 
   $('#k-hoje').textContent = c.brl(Math.max(0, r.restanteHoje));
   $('#k-hoje').className = 'grande ' + (r.restanteHoje < 0 ? 'ruim' : '');
@@ -161,7 +165,7 @@ function renderPainel() {
 
   // Categorias do mês
   const porCat = {};
-  dados.lancamentos.filter((l) => c.mesDe(l.data) === r.mes).forEach((l) => { porCat[l.categoria] = (porCat[l.categoria] || 0) + Number(l.valor); });
+  dados.lancamentos.filter((l) => c.mesDe(l.data) === r.mes && c.ehDoFoco(dados, l)).forEach((l) => { porCat[l.categoria] = (porCat[l.categoria] || 0) + Number(l.valor); });
   const lim = Object.fromEntries(dados.limites.map((l) => [l.categoria, Number(l.limite_mensal)]));
   const cats = [...new Set([...Object.keys(porCat), ...Object.keys(lim)])].sort((a, b) => (porCat[b] || 0) - (porCat[a] || 0));
   $('#categorias').replaceChildren(cats.length ? h('div', { class: 'tabela' }, h('table', {},
@@ -175,10 +179,19 @@ function renderPainel() {
 
   $('#ultimos').replaceChildren(...(dados.lancamentos.slice(0, 15).map((l) => h('li', {},
     h('span', { class: 'data' }, l.data.split('-').reverse().slice(0, 2).join('/')),
-    h('span', { class: 'desc' }, l.descricao || l.categoria, h('small', {}, ` ${l.categoria} · ${l.meio}` + (l.origem === 'sms' ? ` · sms · final ${l.cartao_final || '?'}` : '') + (nomeConta(l.conta_id) ? ` · ${nomeConta(l.conta_id)}` : ''))),
+    h('span', { class: 'desc' }, l.descricao || l.categoria, h('small', {}, ` ${l.categoria} · ${l.meio}` + (l.origem === 'sms' ? ` · sms · final ${l.cartao_final || '?'}` : '') + (nomeConta(l.conta_id) ? ` · ${nomeConta(l.conta_id)}` : '') + (l.pessoa ? ` · ${l.pessoa}` : ''))),
     h('strong', {}, c.brl(l.valor)),
+    'pessoa' in l ? h('button', { type: 'button', class: 'mini', onclick: () => editarPessoa(l) }, 'pessoa') : null,
     h('button', { type: 'button', class: 'mini', 'aria-label': 'Apagar', onclick: () => apagar('lancamentos', l.id) }, '✕')))));
   if (!dados.lancamentos.length) $('#ultimos').append(h('li', { class: 'nota' }, 'Nada lançado ainda. Use a aba Lançar.'));
+}
+
+// Pessoa do lançamento: o que você escolher aqui nunca é trocado por importação (o padrão do cartão só vale na criação).
+async function editarPessoa(l) {
+  const v = prompt(`Pessoa de "${l.descricao || l.categoria}" (vazio = sem pessoa):`, l.pessoa || '');
+  if (v == null) return;
+  const pessoa = v.replace(/\s+/g, ' ').trim().slice(0, 30) || null;
+  await seguro(async () => { await db.atualizar('lancamentos', l.id, { pessoa }); await carregar(); aviso('Pessoa salva.'); });
 }
 
 async function apagar(tabela, id) {
@@ -308,8 +321,8 @@ const CADASTROS = [
     linha: (x) => [`${x.nome} · ${x.tipo}` + (x.moeda && x.moeda !== 'BRL' ? ` · ${Number(x.quantidade).toLocaleString('pt-BR', { maximumFractionDigits: 8 })} ${x.moeda} × ${c.brl(x.cotacao)}${x.cotacao_em ? ' em ' + dataBR(x.cotacao_em) : ''}` : '') + esperadoConta(x), c.brl(x.saldo)],
     ajustar: normalizarConta },
   { tabela: 'receitas', titulo: 'Receitas', ajuda: 'Salário (recorrente) e entradas pontuais como 13º, bônus ou valores a receber.',
-    campos: [['descricao', 'Descrição', 'text'], ['valor', 'Valor (R$)', 'money'], ['recorrente', 'Todo mês', 'bool'], ['mes', 'Mês (se pontual)', 'month'], ['inicio', 'A partir de', 'month'], ['fim', 'Até', 'month']],
-    linha: (x) => [`${x.descricao} · ${x.recorrente ? 'mensal' : c.nomeMes(dataParaMes(x.mes))}`, c.brl(x.valor)] },
+    campos: [['descricao', 'Descrição', 'text'], ['valor', 'Valor (R$)', 'money'], ['pessoa', 'Pessoa', 'pessoa'], ['recorrente', 'Todo mês', 'bool'], ['mes', 'Mês (se pontual)', 'month'], ['inicio', 'A partir de', 'month'], ['fim', 'Até', 'month']],
+    linha: (x) => [`${x.descricao} · ${x.recorrente ? 'mensal' : c.nomeMes(dataParaMes(x.mes))}` + (x.pessoa ? ` · ${x.pessoa}` : ''), c.brl(x.valor)], editar: true },
   { tabela: 'compromissos', titulo: 'Contas fixas e compromissos', ajuda: 'Contas mensais (luz, internet, assinaturas) e pagamentos pontuais (ex.: fatura já fechada).',
     campos: [['descricao', 'Descrição', 'text'], ['categoria', 'Categoria', c.CATEGORIAS], ['valor', 'Valor (R$)', 'money'], ['pessoa', 'Pessoa', 'pessoa'], ['recorrente', 'Todo mês', 'bool'], ['mes', 'Mês (se pontual)', 'month'], ['inicio', 'A partir de', 'month'], ['fim', 'Até', 'month']],
     linha: (x) => [`${x.descricao} · ${x.recorrente ? 'mensal' + (x.fim ? ` até ${c.nomeMes(dataParaMes(x.fim))}` : '') : c.nomeMes(dataParaMes(x.mes))}`, c.brl(x.valor)],
@@ -322,6 +335,9 @@ const CADASTROS = [
     campos: [['descricao', 'Descrição', 'text'], ['valor_parcela', 'Valor da parcela (R$)', 'money'], ['parcela_atual', 'Parcela nº', 'prazo'], ['total_parcelas', 'De (total)', 'prazo'], ['mes_referencia', 'Descontada em', 'month'],
       ['taxa_mensal', 'Taxa mensal (%, opcional)', 'taxa'], ['saldo_devedor', 'Saldo devedor (R$, opcional)', 'money?'], ['saldo_em', 'Saldo em (data)', 'date']],
     linha: (x) => linhaDesconto(x), editar: true, simular: true, ajustar: normalizarDesconto, lista: (itens, item) => listaDescontos(itens, item) },
+  { tabela: 'cartoes_pessoa', titulo: 'Pessoa por cartão', ajuda: 'Pessoa padrão das compras de cada cartão (pelos 4 últimos dígitos). Vale só para itens novos: se você mudar a pessoa de um lançamento ou parcela, a sua escolha fica, mesmo reimportando a fatura.',
+    campos: [['cartao_final', 'Final do cartão', 'final'], ['pessoa', 'Pessoa', 'pessoa']],
+    linha: (x) => [`Final ${x.cartao_final}`, x.pessoa], editar: true, ajustar: (l) => (l.pessoa ? null : 'Informe a pessoa.') },
   { tabela: 'limites', titulo: 'Referência de gasto por categoria', ajuda: 'Opcional. Usado só para mostrar quanto da referência você já usou.',
     campos: [['categoria', 'Categoria', c.CATEGORIAS], ['limite_mensal', 'Valor mensal (R$)', 'money']],
     linha: (x) => [x.categoria, c.brl(x.limite_mensal)] },
@@ -341,13 +357,14 @@ function campo([nome, rotulo, tipo]) {
   else if (tipo === 'int?') input = h('input', { type: 'number', name: nome, step: '1', min: '1', max: '48' });
   else if (tipo === 'pessoa') input = h('input', { type: 'text', name: nome, maxlength: '30', list: 'pessoas', autocomplete: 'off' });
   else if (tipo === 'month') input = h('input', { type: 'month', name: nome });
+  else if (tipo === 'final') input = h('input', { type: 'text', name: nome, pattern: '[0-9]{4}', maxlength: '4', inputmode: 'numeric', required: true });
   else input = h('input', { type: 'text', name: nome, maxlength: '80', required: nome !== 'cartao' });
   return h('label', {}, rotulo, input);
 }
 
 function renderCadastros() {
   // Sugestões de pessoa: os valores já usados (nada fixo no código).
-  const pessoas = [...new Set([...dados.compromissos, ...dados.parcelas].map((x) => (x.pessoa || '').trim()).filter(Boolean))].sort();
+  const pessoas = [...new Set([...dados.compromissos, ...dados.parcelas, ...dados.lancamentos, ...dados.receitas, ...(dados.cartoes_pessoa || [])].map((x) => (x.pessoa || '').trim()).filter(Boolean))].sort();
   $('#pessoas').replaceChildren(...pessoas.map((p) => h('option', { value: p })));
   $('#cadastros').replaceChildren(...CADASTROS.map((cfg) => {
     const form = h('form', { class: 'form-cad' }, h('div', { class: 'linha' }, cfg.campos.map(campo)), h('button', { type: 'submit' }, 'Adicionar'));
@@ -378,6 +395,8 @@ function renderCadastros() {
       await seguro(async () => { await (id ? db.atualizar(cfg.tabela, id, linha) : db.inserir(cfg.tabela, linha)); await carregar(); aviso('Salvo.'); });
     });
     const itens = dados[cfg.tabela] || [];
+    if (cfg.tabela === 'cartoes_pessoa' && dados.cartoes_pessoa === null)
+      return h('div', { class: 'card' }, h('h2', {}, cfg.titulo), h('p', { class: 'alerta' }, 'Rode supabase/010_pessoa_cartao.sql no SQL Editor para definir a pessoa de cada cartão.'));
     if (cfg.tabela === 'descontos_folha' && dados.descontos_folha === null)
       return h('div', { class: 'card' }, h('h2', {}, cfg.titulo), h('p', { class: 'alerta' }, 'Rode supabase/009_descontos_folha.sql no SQL Editor para cadastrar os descontos em folha.'));
     return h('div', { class: 'card' },
@@ -485,10 +504,14 @@ function esperadoConta(x) {
 function listaCompromissos(itens, item) {
   const mes = mesAtual();
   const t = c.totaisCompromissos(itens, mes);
-  const renda = c.receitasMes(dados.receitas.filter((r) => r.recorrente), mes);
+  const renda = c.receitasMes(c.noFoco(dados).receitas.filter((r) => r.recorrente), mes);
+  const aParte = (g) => g.pessoa !== c.SEM_PESSOA && !c.ehDoFoco(dados, g);
   const out = [];
-  for (const g of t.grupos) out.push(linhaTotal(g.pessoa, c.brl(g.subtotal), 'grupo'), ...g.itens.map(item));
-  out.push(linhaTotal(`Total mensal recorrente em ${c.nomeMes(mes)}` + (renda > 0 ? ` · ${c.pct(t.recorrente / renda)} da renda recorrente` : ''), c.brl(t.recorrente)));
+  for (const g of t.grupos) out.push(h('li', { class: 'grupo' }, h('span', { class: 'desc' }, g.pessoa, aParte(g) ? h('span', { class: 'selo' }, 'à parte') : null), h('strong', {}, c.brl(g.subtotal))), ...g.itens.map(item));
+  const seu = c.soma2(t.grupos.filter((g) => !aParte(g)).map((g) => g.subtotal));
+  const rotulo = c.pessoaFoco(dados) ? 'Total mensal recorrente (seu)' : 'Total mensal recorrente';
+  out.push(linhaTotal(`${rotulo} em ${c.nomeMes(mes)}` + (renda > 0 ? ` · ${c.pct(seu / renda)} da renda recorrente` : ''), c.brl(seu)));
+  if (seu !== t.recorrente) out.push(linhaTotal(`Total mensal recorrente de todos em ${c.nomeMes(mes)}`, c.brl(t.recorrente)));
   if (t.pontuais.itens.length) out.push(linhaTotal(`Pontuais de ${c.nomeMes(mes)} (faturas, boletos únicos)`, null, 'grupo'), ...t.pontuais.itens.map(item), linhaTotal('Total pontual do mês', c.brl(t.pontuais.total)));
   if (t.outros.length) out.push(h('li', {}, h('details', {}, h('summary', {}, `Outros meses (${t.outros.length})`), h('ul', { class: 'lista' }, t.outros.map(item)))));
   return out;
@@ -523,9 +546,13 @@ function quadrosParcelas(itens, item) {
     const linhas = Object.entries(agrupar(doPessoa, (x) => x.cartao || 'Sem cartão')).sort(ordem('Sem cartão')).flatMap(([cartao, xs]) => [
       linhaTotal(`${cartao} · ${prox}`, c.brl(t.porCartao[cartao].proximoMes), 'grupo'),
       ...xs.sort((a, b) => ultimo(a).localeCompare(ultimo(b))).map(item)]);
-    return h('div', { class: 'card' }, h('h3', {}, `Parcelas · ${pessoa}`), h('ul', { class: 'lista' }, ...linhas, ...rodape('Total', t)));
+    const aParte = pessoa !== c.SEM_PESSOA && !c.ehDoFoco(dados, { pessoa });
+    return h('div', { class: 'card' }, h('h3', {}, `Parcelas · ${pessoa}`, aParte ? h('span', { class: 'selo' }, 'à parte') : null), h('ul', { class: 'lista' }, ...linhas, ...rodape('Total', t)));
   });
-  return [...quadros, h('ul', { class: 'lista' }, ...rodape('Total geral', c.totaisParcelas(ativas, mes)))];
+  if (!c.pessoaFoco(dados)) return [...quadros, h('ul', { class: 'lista' }, ...rodape('Total geral', c.totaisParcelas(ativas, mes)))];
+  const suas = ativas.filter((x) => c.ehDoFoco(dados, x));
+  return [...quadros, h('ul', { class: 'lista' }, ...rodape('Total geral (seu)', c.totaisParcelas(suas, mes)),
+    ...(suas.length !== ativas.length ? rodape('Total geral de todos', c.totaisParcelas(ativas, mes)) : []))];
 }
 
 // Valida e completa uma conta antes de gravar. Devolve a mensagem de erro, ou nada.
@@ -554,7 +581,7 @@ function editarItem(form, x, cfg) {
     if (el.tagName === 'SELECT' && v && ![...el.options].some((o) => o.value === v)) el.append(new Option(v, v));
     el.value = v;
   }
-  form.querySelector('button[type=submit]').textContent = `Salvar ${x.nome || x.descricao}`;
+  form.querySelector('button[type=submit]').textContent = `Salvar ${x.nome || x.descricao || 'final ' + x.cartao_final}`;
   const det = form.closest('details'); det.open = true; det.scrollIntoView({ block: 'nearest' });
 }
 
@@ -598,6 +625,7 @@ function preencherConfig() {
   f.saldo_inicial.value = dados.config?.saldo_inicial ?? 0;
   f.mes_inicio.value = dados.config?.mes_inicio ? String(dados.config.mes_inicio).slice(0, 7) : c.mesDe(c.hojeISO());
   f.nome_pix.value = dados.config?.nome_pix ?? '';
+  f.pessoa_foco.value = dados.config?.pessoa_foco ?? '';
 }
 $('#usar-correntes').addEventListener('click', () => {
   const correntes = dados.contas.filter((x) => x.tipo === 'corrente' && (x.moeda || 'BRL') === 'BRL');
@@ -613,6 +641,11 @@ $('#form-config').addEventListener('submit', async (ev) => {
   const temColuna = !!dados.config && 'nome_pix' in dados.config;
   if (nomePix && dados.config && !temColuna) { aviso('Rode supabase/007_extrato.sql no SQL Editor para guardar o nome do Pix.', 'atencao'); return; }
   if (temColuna || nomePix) campos.nome_pix = nomePix.length >= 3 ? nomePix : null;
+  // pessoa_foco só existe depois da 010: mesma regra do nome do Pix.
+  const foco = f.pessoa_foco.value.replace(/\s+/g, ' ').trim().slice(0, 30);
+  const temFoco = !!dados.config && 'pessoa_foco' in dados.config;
+  if (foco && dados.config && !temFoco) { aviso('Rode supabase/010_pessoa_cartao.sql no SQL Editor para escolher de quem é o controle.', 'atencao'); return; }
+  if (temFoco || foco) campos.pessoa_foco = foco || null;
   await seguro(async () => {
     await db.salvarConfig(campos);
     await carregar(); aviso('Preferências salvas.');
@@ -781,20 +814,18 @@ function revisarFatura(f, hash) {
 
 function gravarFatura(f, p, hash, criarFatura) {
   const comp = p.compromisso && criarFatura ? p.compromisso : null;
+  const gv = gravacoesFatura(p);
   return gravarImportacao({ hash, tipo: f.tipo, competencia: f.competencia + '-01', total: f.total }, async (id) => {
-    const novos = p.linhas.filter((l) => l.acao === 'lancamento' && !(l.duplicata && l.manter === 'meu'))
-      .map((l) => ({ data: l.data, valor: l.valor, descricao: l.descricao, categoria: l.categoria, meio: 'credito', importacao_id: id }));
+    const novos = gv.lancamentos.map((x) => ({ ...x, importacao_id: id }));
     if (novos.some((n) => !(n.valor > 0 && n.valor < 1000000) || !c.CATEGORIAS.includes(n.categoria))) throw new Error('Linha com valor ou categoria inválidos.');
     if (novos.length) await db.inserir('lancamentos', novos);
-    const parcNovas = p.linhas.filter((l) => l.parcelaNova && !l.parcelaExistente).map((l) => ({ ...l.parcelaNova, importacao_id: id }));
+    const parcNovas = gv.parcelas.map((x) => ({ ...x, importacao_id: id }));
     if (parcNovas.length) await db.inserir('parcelas', parcNovas);
     if (comp && !p.compromissoExistente) await db.inserir('compromissos', { ...comp, importacao_id: id });
   }, async () => {
-    for (const l of p.linhas) {
-      if (l.parcelaExistente && l.parcelaNova) await db.atualizar('parcelas', l.parcelaExistente, { primeiro_mes: l.parcelaNova.primeiro_mes, quantidade: l.parcelaNova.quantidade, valor_parcela: l.parcelaNova.valor_parcela, ...(l.parcelaNova.total_parcelas ? { total_parcelas: l.parcelaNova.total_parcelas } : {}) });
-      else if (l.parcelaExistente) await db.apagar('parcelas', l.parcelaExistente);
-      if (l.duplicata && l.manter === 'importado') await db.apagar('lancamentos', l.duplicata.id);
-    }
+    for (const u of gv.atualizarParcelas) await db.atualizar('parcelas', u.id, u.campos);
+    for (const id of gv.apagarParcelas) await db.apagar('parcelas', id);
+    for (const id of gv.apagarLancamentos) await db.apagar('lancamentos', id);
     if (p.compromissoExistente) await (comp ? db.atualizar('compromissos', p.compromissoExistente, { valor: comp.valor }) : db.apagar('compromissos', p.compromissoExistente));
   });
 }

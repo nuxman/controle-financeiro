@@ -16,7 +16,7 @@ const RE_CABECALHO = /^DATA;HISTORICO;DOCTO\.;CREDITO \(R\$\);DEBITO \(R\$\);/;
 export const ehExtratoBradesco = (texto) => /^EXTRATO DE: AG:/.test(normal(texto).trimStart()) && normal(texto).split('\n').some((l) => RE_CABECALHO.test(l.trim()));
 
 const limpa = (s, n = 80) => String(s).replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
-// ponytail: split simples por ";" — os campos do Bradesco não têm ";" dentro das aspas. Parser de CSV completo se mudar.
+// Simplificação: split simples por ";" — os campos do Bradesco não têm ";" dentro das aspas. Parser de CSV completo se mudar.
 const campos = (l) => l.split(';').map((c) => c.trim().replace(/^"(.*)"$/, '$1'));
 
 // Texto → { periodo: { de, ate }, linhas: [{ data, historico, docto, valor, complemento, secao }], erros }.

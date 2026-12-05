@@ -238,3 +238,30 @@ test('simulador: reduzir prazo, reduzir parcela, quitação, X maior que o saldo
   assert.equal(s.novoN, 16);
   assert.match(c.simularAmortizacao(EMP, { extra: 2000, taxa: 2 }, '2028-11').erro, /terminou/);
 });
+
+// ---------- 1.12.0: pessoa foco ("O controle é de:") ----------
+test('pessoa foco: só conta item sem pessoa ou do foco; sem foco, tudo igual', () => {
+  const d = base();
+  d.receitas.push({ valor: 3000, recorrente: true, pessoa: 'Bia' });
+  d.compromissos.push({ valor: 700, recorrente: true, pessoa: ' bia ' }, { valor: 300, recorrente: true, pessoa: 'Ana' });
+  d.parcelas.push({ valor_parcela: 200, primeiro_mes: '2026-12-01', quantidade: 2, pessoa: 'Bia' });
+  d.lancamentos.push({ data: '2026-12-10', valor: 80, pessoa: 'Bia' }, { data: '2026-12-10', valor: 20, pessoa: 'ana' });
+  const hoje = '2026-12-10';
+  const semFoco = c.resumoMes(d, hoje);
+  assert.equal(semFoco.renda, 23000);
+  assert.equal(semFoco.gastos, 250);
+  const foco = { ...d, config: { ...d.config, pessoa_foco: 'Ana' } };
+  const r = c.resumoMes(foco, hoje);
+  // Igual à base, mais só os itens da Ana (caixa e espaços não importam).
+  const soAna = { ...base(), compromissos: [...base().compromissos, { valor: 300, recorrente: true }], lancamentos: [...base().lancamentos, { data: '2026-12-10', valor: 20 }] };
+  assert.deepEqual(r, c.resumoMes(soAna, hoje));
+  assert.equal(r.gastosHoje, 70);  // 50 + 20 da Ana; os 80 da Bia ficam fora do "pode gastar hoje"
+  assert.deepEqual(c.projecao(foco, hoje), c.projecao(soAna, hoje));
+  assert.deepEqual(c.indicadores(foco, hoje), c.indicadores(soAna, hoje));
+  // Fora do controle no mês: contas fixas + parcelas da Bia (lançamentos e receitas não entram no aviso).
+  // " bia " e "Bia" são a mesma pessoa: uma linha só, com o nome como apareceu primeiro.
+  assert.deepEqual(c.foraDoFoco(foco, '2026-12'), [{ pessoa: 'bia', valor: 900 }]);
+  assert.deepEqual(c.foraDoFoco(foco, '2027-02'), [{ pessoa: 'bia', valor: 700 }]); // parcela da Bia já terminou
+  assert.deepEqual(c.foraDoFoco(d, '2026-12'), []);
+  assert.equal(c.noFoco(d), d); // sem foco: os mesmos dados, sem cópia
+});
